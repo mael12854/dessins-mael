@@ -5,7 +5,7 @@ import { Panel } from './panel';
 import { FONTS, newDoc, uid, type Doc } from './model';
 import { cleanImageData } from '../lib/clean-paper';
 import {
-  askPersistence, bookPages, deleteProject, getOriginal, getProject, listProjects, putOriginal, putProject, setHandoff,
+  askPersistence, bookPages, cleanAssets, deleteProject, getAsset, getOriginal, getProject, listProjects, putAsset, putOriginal, putProject, setHandoff,
   type HandoffPage, type ProjectRecord, type Slot,
 } from '../lib/studio-db';
 import { isPdf, MAX_PAGES, pdfToImages } from './pdf';
@@ -135,10 +135,72 @@ window.addEventListener('keydown', (e) => {
     case '0': editor.fit(); break;
     case '1': editor.actualSize(); break;
     default: {
+      if (k === 'i') { $<HTMLInputElement>('[data-add-image]').click(); break; }
       const tools: Record<string, Tool> = { v: 'select', t: 'text', e: 'label', b: 'bubble-oval', r: 'bubble-rect', p: 'bubble-thought', a: 'arrow', f: 'marker', s: 'pen' };
       if (tools[k]) editor.setTool(tools[k]);
     }
   }
+});
+
+// ————— Images posées sur le dessin (cartes du courrier des lecteurs, photos) —————
+/** Fichiers des images d'un brouillon, décodés pour l'éditeur. */
+async function loadAssets(doc: Doc) {
+  const map = new Map<string, CanvasImageSource>();
+  for (const it of doc.items) {
+    if (it.type !== 'image' || map.has(it.asset)) continue;
+    const blob = await getAsset(it.asset).catch(() => undefined);
+    if (blob) { try { map.set(it.asset, await createImageBitmap(blob, { imageOrientation: 'from-image' } as ImageBitmapOptions)); } catch {} }
+  }
+  return map;
+}
+/** Range le fichier (réduit à 2400 px s'il est plus grand) et le pose sur la planche. */
+async function addImages(files: File[], at?: { x: number; y: number }) {
+  const imgs = files.filter((f) => !f.type || /^image\//.test(f.type));
+  if (!current || !imgs.length) { if (files.length) alert('Choisis une image (JPEG, PNG ou WebP).'); return; }
+  setBusy(imgs.length > 1 ? `Ajout de ${imgs.length} images…` : 'Ajout de l’image…');
+  await nextFrame();
+  try {
+    let i = 0;
+    for (const f of imgs) {
+      let bmp = await createImageBitmap(f, { imageOrientation: 'from-image' } as ImageBitmapOptions);
+      let blob: Blob = f;
+      const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+      if (k < 1) {
+        const c = document.createElement('canvas');
+        c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+        const ctx = c.getContext('2d')!;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(bmp, 0, 0, c.width, c.height);
+        const png = f.type === 'image/png'; // garde la transparence éventuelle
+        blob = await toBlob(c, png ? 'image/png' : 'image/jpeg', png ? undefined : 0.92);
+        bmp.close?.();
+        bmp = await createImageBitmap(blob);
+      }
+      const id = uid();
+      await putAsset(id, blob);
+      editor.assets.set(id, bmp);
+      // Plusieurs images d'un coup : légèrement décalées pour ne pas se cacher.
+      const off = i++ * Math.round(Math.max(editor.doc.width, editor.doc.height) * 0.03);
+      const p = at ? { x: at.x + off, y: at.y + off } : undefined;
+      editor.addImage(id, f.name || 'image', bmp.width, bmp.height, p);
+    }
+    askPersistence();
+  } catch (err) { alert((err as Error).message || 'Impossible de lire cette image.'); }
+  finally { setBusy(null); }
+}
+$<HTMLInputElement>('[data-add-image]').addEventListener('change', async (e) => {
+  const input = e.target as HTMLInputElement;
+  const files = [...(input.files ?? [])]; input.value = '';
+  await addImages(files);
+});
+// Fichier image lâché sur la planche : posé à l'endroit du lâcher.
+const stageWrap = $('.stage-wrap');
+stageWrap.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types ?? [])].includes('Files')) { e.preventDefault(); stageWrap.classList.add('drop-over'); } });
+stageWrap.addEventListener('dragleave', (e) => { if (!stageWrap.contains(e.relatedTarget as Node | null)) stageWrap.classList.remove('drop-over'); });
+stageWrap.addEventListener('drop', async (e) => {
+  if (!e.dataTransfer?.files.length) return;
+  e.preventDefault(); stageWrap.classList.remove('drop-over');
+  await addImages([...e.dataTransfer.files], editor.docPoint(e.clientX, e.clientY));
 });
 
 // ————— Sauvegarde locale —————
@@ -228,7 +290,8 @@ async function openProject(rec: ProjectRecord) {
   try {
     const blob = await getOriginal(rec.id);
     if (!blob) throw new Error('Le fichier original de ce brouillon est introuvable sur cet appareil.');
-    const [{ orig, clean, paper }] = await Promise.all([decode(blob, rec.width, rec.height), loadFonts()]);
+    const [{ orig, clean, paper }, assets] = await Promise.all([decode(blob, rec.width, rec.height), loadAssets(rec.doc as Doc), loadFonts()]);
+    editor.assets = assets;
     current = rec;
     nameInput.value = rec.name;
     originalInfo = `${(blob.size / 1e6).toFixed(1).replace('.', ',')} Mo`;
@@ -383,6 +446,7 @@ $('[data-page-remove]').addEventListener('click', async () => {
   const gone = current;
   current = null;
   await deleteProject(gone.id);
+  cleanAssets().catch(() => {});
   const rest = pages.filter((p) => p.id !== gone.id);
   for (let k = 0; k < rest.length; k++) { rest[k].book = { id: gone.book!.id, index: k }; await putProject(rest[k]); }
   await openProject(rest[Math.min(i, rest.length - 1)]);
@@ -457,6 +521,7 @@ async function renderHome() {
     del.addEventListener('click', async () => {
       if (!confirm(group.length > 1 ? `Supprimer le dessin « ${p.name} » et ses ${group.length} pages de cet appareil ?` : `Supprimer le brouillon « ${p.name} » de cet appareil ?`)) return;
       for (const x of group) await deleteProject(x.id);
+      cleanAssets().catch(() => {});
       renderHome();
     });
     li.append(open, del);
@@ -548,6 +613,7 @@ async function renderPage(rec: ProjectRecord) {
   if (!blob) throw new Error(`Le fichier original de la page « ${rec.name} » est introuvable sur cet appareil.`);
   const { orig, clean, paper } = await decode(blob, rec.width, rec.height);
   const r = pageRenderer();
+  r.assets = await loadAssets(rec.doc as Doc);
   r.load(rec.doc as Doc, orig, clean, paper);
   r.refreshFonts();
   await loadFonts();

@@ -2,9 +2,10 @@
 // - projects  : brouillons (document d'édition + miniature)
 // - originals : fichier image d'origine, jamais modifié
 // - handoff   : image finale en attente de publication dans le formulaire de l'admin
+// - assets    : images posées sur les dessins (cartes, photos), référencées par les brouillons
 
 const DB_NAME = 'specimens-studio';
-const VERSION = 1;
+const VERSION = 2;
 
 export type Slot = 'planche' | 'espece';
 
@@ -51,8 +52,10 @@ function db(): Promise<IDBDatabase> {
         if (!d.objectStoreNames.contains('projects')) d.createObjectStore('projects', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('originals')) d.createObjectStore('originals');
         if (!d.objectStoreNames.contains('handoff')) d.createObjectStore('handoff');
+        if (!d.objectStoreNames.contains('assets')) d.createObjectStore('assets');
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
+      req.onblocked = () => reject(new Error('Le Studio est ouvert dans un autre onglet : ferme-le puis recharge cette page.'));
       req.onerror = () => reject(req.error);
     });
   }
@@ -80,6 +83,17 @@ export const putOriginal = (id: string, blob: Blob) => run('originals', 'readwri
 export async function deleteProject(id: string) {
   await run('projects', 'readwrite', (s) => s.delete(id));
   await run('originals', 'readwrite', (s) => s.delete(id));
+}
+
+export const getAsset = (id: string) => run<Blob | undefined>('assets', 'readonly', (s) => s.get(id));
+export const putAsset = (id: string, blob: Blob) => run('assets', 'readwrite', (s) => s.put(blob, id));
+
+/** Efface les images posées qui ne servent plus à aucun brouillon. */
+export async function cleanAssets() {
+  const used = new Set<string>();
+  for (const p of await listProjects()) for (const it of ((p.doc as any)?.items ?? []) as any[]) if (it?.type === 'image') used.add(it.asset);
+  const keys = (await run<IDBValidKey[]>('assets', 'readonly', (s) => s.getAllKeys())) ?? [];
+  for (const k of keys) if (!used.has(String(k))) await run('assets', 'readwrite', (s) => s.delete(k));
 }
 
 export const getHandoff = () => run<Handoff | undefined>('handoff', 'readonly', (s) => s.get('pending'));

@@ -83,9 +83,26 @@ export interface StrokeItem {
   color: 'auto' | string;
 }
 
-export type Item = TextItem | BubbleItem | ArrowItem | StrokeItem;
-export type LayerKey = 'drawing' | 'masks' | 'bubbles' | 'texts';
-export const layerOf = (it: Item): LayerKey => (it.type === 'text' ? 'texts' : it.type === 'stroke' ? 'masks' : 'bubbles');
+/** Image posée sur le dessin (carte du courrier des lecteurs, photo…). Le fichier est gardé à part (IndexedDB « assets »). */
+export interface ImageItem {
+  id: string;
+  type: 'image';
+  /** Clé du fichier dans le stockage local du Studio. */
+  asset: string;
+  /** Nom du fichier d'origine (affiché dans les calques). */
+  name: string;
+  /** Centre de l'image. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation: number;
+}
+
+export type Item = TextItem | BubbleItem | ArrowItem | StrokeItem | ImageItem;
+export type LayerKey = 'drawing' | 'images' | 'masks' | 'bubbles' | 'texts';
+export const layerOf = (it: Item): LayerKey =>
+  it.type === 'text' ? 'texts' : it.type === 'stroke' ? 'masks' : it.type === 'image' ? 'images' : 'bubbles';
 
 export interface LayerState { visible: boolean; locked: boolean }
 export interface Doc {
@@ -105,6 +122,7 @@ export const newDoc = (width: number, height: number): Doc => ({
   background: 'clean',
   layers: {
     drawing: { visible: true, locked: true },
+    images: { visible: true, locked: false },
     masks: { visible: true, locked: false },
     bubbles: { visible: true, locked: false },
     texts: { visible: true, locked: false },
@@ -154,6 +172,7 @@ export function newArrow(d: Doc, x: number, y: number): ArrowItem {
 /** Brouillons créés avant l'ajout d'un calque : on complète. */
 export function migrate(d: Doc): Doc {
   d.layers.masks ??= { visible: true, locked: false };
+  d.layers.images ??= { visible: true, locked: false };
   return d;
 }
 
@@ -166,6 +185,7 @@ export const fontStyle = (it: TextStyle) => `${it.italic ? 'italic ' : ''}${it.w
 export function describe(it: Item): string {
   if (it.type === 'arrow') return 'Flèche';
   if (it.type === 'stroke') return it.color === 'auto' ? 'Trait de feutre (couleur du papier)' : 'Trait';
+  if (it.type === 'image') return `Image : ${it.name.length > 24 ? it.name.slice(0, 23) + '…' : it.name}`;
   const t = it.text.replace(/\s+/g, ' ').trim() || '(vide)';
   const short = t.length > 28 ? t.slice(0, 27) + '…' : t;
   if (it.type === 'text') return short;

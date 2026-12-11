@@ -1,6 +1,6 @@
 // Panneau latéral : propriétés de l'élément sélectionné, ou calques.
 import { isDraw, type Editor } from './editor';
-import { COLORS, FONTS, type BubbleItem, type FontKey, type Item, type LayerKey, type StrokeItem, type TextItem, baseSize, describe, layerOf } from './model';
+import { COLORS, FONTS, type BubbleItem, type FontKey, type ImageItem, type Item, type LayerKey, type StrokeItem, type TextItem, baseSize, describe, layerOf } from './model';
 
 type El = HTMLElement;
 const h = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, any> = {}, ...kids: (Node | string | null | undefined)[]) => {
@@ -107,7 +107,8 @@ export class Panel {
     const ed = this.ed;
     const set = (p: Partial<Item>) => ed.patch(it.id, p);
     const wrap = h('div', { class: 'props' });
-    const title = it.type === 'text' ? 'Texte' : it.type === 'arrow' ? 'Flèche' : it.type === 'stroke' ? (it.color === 'auto' ? 'Trait de feutre' : 'Trait') : it.shape === 'thought' ? 'Bulle de pensée' : 'Bulle';
+    this.textArea = null;
+    const title = it.type === 'image' ? 'Image' : it.type === 'text' ? 'Texte' : it.type === 'arrow' ? 'Flèche' : it.type === 'stroke' ? (it.color === 'auto' ? 'Trait de feutre' : 'Trait') : it.shape === 'thought' ? 'Bulle de pensée' : 'Bulle';
     wrap.append(h('h3', { class: 'p-title' }, title));
 
     if (it.type === 'stroke') {
@@ -117,7 +118,16 @@ export class Panel {
       );
     }
 
-    if (it.type !== 'arrow' && it.type !== 'stroke') {
+    if (it.type === 'image') {
+      wrap.append(
+        h('p', { class: 'hint' }, 'Fais-la glisser pour la placer. Les coins l’agrandissent ou la réduisent, la poignée du haut la fait tourner.'),
+        h('p', { class: 'hint' }, it.name),
+        field('Rotation (degrés)', number(it.rotation, -180, 180, 1, (v) => { ed.patch(it.id, { rotation: v } as Partial<ImageItem>, false); ed.commitSoon(); })),
+        h('button', { type: 'button', class: 'btn ghost', onclick: () => { set({ rotation: 0 } as Partial<ImageItem>); this.render(); } }, 'Remettre droite'),
+      );
+    }
+
+    if (it.type !== 'arrow' && it.type !== 'stroke' && it.type !== 'image') {
       const ta = h('textarea', { rows: 3, spellcheck: true, lang: 'fr', placeholder: 'Écris ici…' }) as HTMLTextAreaElement;
       ta.value = it.text;
       ta.addEventListener('input', () => { ed.patch(it.id, { text: ta.value }, false); ed.commitSoon(); });
@@ -205,7 +215,7 @@ export class Panel {
         items.length
           ? h('ol', { class: 'layer-items' }, ...items.map((x) => h('li', {},
               h('button', { type: 'button', class: sel?.id === x.id ? 'on' : '', disabled: L.locked || !L.visible, onclick: () => { ed.select(x.id); this.setTab('props'); } }, describe(x)))))
-          : h('p', { class: 'hint' }, key === 'texts' ? 'Outil « Texte », puis touche le dessin.' : key === 'masks' ? 'Outils « Stylo » pour dessiner, « Feutre » pour cacher une écriture.' : 'Outils « Bulle », « Pensée » ou « Flèche ».'),
+          : h('p', { class: 'hint' }, key === 'texts' ? 'Outil « Texte », puis touche le dessin.' : key === 'masks' ? 'Outils « Stylo » pour dessiner, « Feutre » pour cacher une écriture.' : key === 'images' ? 'Bouton « Image » (ou glisse un fichier sur la planche) pour poser une carte ou une photo.' : 'Outils « Bulle », « Pensée » ou « Flèche ».'),
       );
     };
     const draw = d.layers.drawing;
@@ -214,6 +224,7 @@ export class Panel {
       section('texts', 'Textes'),
       section('bubbles', 'Bulles et annotations'),
       section('masks', 'Traits (stylo, feutre)'),
+      section('images', 'Images (cartes, photos)'),
       h('section', { class: 'layer' + (draw.visible ? '' : ' hidden') },
         h('header', { class: 'layer-head' },
           h('strong', {}, 'Dessin original'),

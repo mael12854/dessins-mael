@@ -3,7 +3,7 @@
 import Konva from 'konva';
 import { drawBubble, hitBubble, tailVisible, textBox } from './bubble';
 import {
-  type ArrowItem, type BubbleItem, type Doc, type Item, type LayerKey, type StrokeItem, type TextItem,
+  type ArrowItem, type BubbleItem, type Doc, type ImageItem, type Item, type LayerKey, type StrokeItem, type TextItem,
   FONTS, baseSize, cssFamily, displayText, fontStyle, layerOf, migrate, newArrow, newBubble, newLabel, newText, uid,
 } from './model';
 
@@ -29,6 +29,7 @@ const HANDLE = '#C23B30';
 export class Editor {
   readonly stage: Konva.Stage;
   private bg = new Konva.Layer();
+  private images = new Konva.Layer();
   private masks = new Konva.Layer();
   private bubbles = new Konva.Layer();
   private texts = new Konva.Layer();
@@ -57,6 +58,8 @@ export class Editor {
 
   doc!: Doc;
   private nodes = new Map<string, Konva.Group | Konva.Text | Konva.Arrow>();
+  /** Fichiers des images posées (clé → image décodée), fournis par le Studio avant load(). */
+  assets = new Map<string, CanvasImageSource>();
   private selected: string | null = null;
   tool: Tool = 'select';
   view: View = 'clean';
@@ -73,7 +76,7 @@ export class Editor {
     this.cleanGroup.add(this.cleanImg);
     this.bg.add(this.origImg, this.cleanGroup);
     this.ui.add(this.divider, this.dividerHandle, this.tr, this.tailHandle, ...this.arrowHandles, this.brushCursor);
-    this.stage.add(this.bg, this.masks, this.bubbles, this.texts, this.ui);
+    this.stage.add(this.bg, this.images, this.masks, this.bubbles, this.texts, this.ui);
     this.bindStage();
     this.bindHandles();
     new ResizeObserver(() => this.resize()).observe(container);
@@ -101,17 +104,17 @@ export class Editor {
   }
 
   // ————— Rendu —————
-  private layerNode(k: LayerKey) { return k === 'texts' ? this.texts : k === 'bubbles' ? this.bubbles : k === 'masks' ? this.masks : this.bg; }
+  private layerNode(k: LayerKey) { return k === 'texts' ? this.texts : k === 'bubbles' ? this.bubbles : k === 'masks' ? this.masks : k === 'images' ? this.images : this.bg; }
 
   render() {
     const d = this.doc;
     this.bg.visible(d.layers.drawing.visible);
-    for (const k of ['masks', 'bubbles', 'texts'] as const) {
+    for (const k of ['images', 'masks', 'bubbles', 'texts'] as const) {
       this.layerNode(k).visible(d.layers[k].visible);
       this.layerNode(k).listening(!d.layers[k].locked);
     }
     const alive = new Set<string>();
-    const order: Record<string, number> = { masks: 0, bubbles: 0, texts: 0 };
+    const order: Record<string, number> = { images: 0, masks: 0, bubbles: 0, texts: 0 };
     for (const it of d.items) {
       alive.add(it.id);
       let node = this.nodes.get(it.id);
@@ -174,6 +177,19 @@ export class Editor {
       });
       g.on('transformend', () => this.commit());
       node = g;
+    } else if (it.type === 'image') {
+      node = new Konva.Image({ id: it.id, draggable: true, image: undefined }) as unknown as Konva.Text;
+      node.on('transform', () => {
+        const im = this.find(it.id) as ImageItem | undefined;
+        if (!im) return;
+        im.w = Math.max(10, im.w * node.scaleX()); im.h = Math.max(10, im.h * node.scaleY());
+        node.scale({ x: 1, y: 1 });
+        this.update(node, { ...im, x: node.x(), y: node.y(), rotation: node.rotation() });
+      });
+      node.on('transformend', () => {
+        this.patchQuiet(it.id, { x: node.x(), y: node.y(), rotation: Math.round(node.rotation() * 10) / 10 } as Partial<ImageItem>);
+        this.commit();
+      });
     } else if (it.type === 'stroke') {
       node = new Konva.Line({ id: it.id, draggable: true, lineCap: 'round', lineJoin: 'round', tension: 0.35 }) as unknown as Konva.Arrow;
       node.on('dragend', () => {
@@ -208,7 +224,7 @@ export class Editor {
     });
     if (it.type !== 'arrow' && it.type !== 'stroke') {
       node.on('dragend', () => { this.patchQuiet(it.id, { x: node.x(), y: node.y() }); this.commit(); });
-      node.on('dblclick dbltap', () => { const cur = this.find(it.id); if (cur) this.ev.editText(cur); });
+      if (it.type !== 'image') node.on('dblclick dbltap', () => { const cur = this.find(it.id); if (cur) this.ev.editText(cur); });
     }
     return node;
   }
@@ -230,6 +246,13 @@ export class Editor {
       (g.findOne('.label') as Konva.Text).setAttrs({
         ...box, text: displayText(it), fontFamily: cssFamily(it.font), fontSize: it.size,
         fontStyle: fontStyle(it), align: it.align, fill: it.color, lineHeight: it.lineHeight,
+      });
+    } else if (it.type === 'image') {
+      const img = this.assets.get(it.asset);
+      (node as unknown as Konva.Image).setAttrs({
+        image: img, x: it.x, y: it.y, width: it.w, height: it.h, offsetX: it.w / 2, offsetY: it.h / 2, rotation: it.rotation,
+        // Fichier introuvable sur cet appareil : un emplacement gris plutôt qu'un vide.
+        fill: img ? undefined : '#D9D3C7',
       });
     } else if (it.type === 'stroke') {
       (node as unknown as Konva.Line).setAttrs({
@@ -274,11 +297,13 @@ export class Editor {
     const it = this.getSelected();
     const node = it ? this.nodes.get(it.id) : undefined;
     if (it && node && it.type !== 'arrow' && it.type !== 'stroke') {
-      const isText = it.type === 'text';
+      const isText = it.type === 'text', isImage = it.type === 'image';
       this.tr.setAttrs({
-        rotateEnabled: isText,
-        keepRatio: isText,
-        enabledAnchors: isText
+        rotateEnabled: isText || isImage,
+        keepRatio: isText || isImage,
+        enabledAnchors: isImage
+          ? ['top-left', 'top-right', 'bottom-left', 'bottom-right']
+          : isText
           ? ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'middle-left', 'middle-right']
           : ['top-left', 'top-center', 'top-right', 'middle-left', 'middle-right', 'bottom-left', 'bottom-center', 'bottom-right'],
       });
@@ -515,6 +540,30 @@ export class Editor {
     this.setTool('select');
     this.select(it.id);
     if (it.type !== 'arrow') this.ev.editText(it);
+  }
+
+  /** Pose une image (déjà décodée dans `assets`) sur le dessin, centrée sur (x, y) ou au milieu de la vue. */
+  addImage(asset: string, name: string, width: number, height: number, at?: { x: number; y: number }) {
+    const d = this.doc;
+    const k = Math.min(1, (d.width * 0.45) / width, (d.height * 0.45) / height);
+    const s = this.stage.scaleX();
+    const cx = at?.x ?? (this.stage.width() / 2 - this.stage.x()) / s;
+    const cy = at?.y ?? (this.stage.height() / 2 - this.stage.y()) / s;
+    const it: ImageItem = {
+      id: uid(), type: 'image', asset, name, w: Math.round(width * k), h: Math.round(height * k), rotation: 0,
+      x: Math.round(Math.min(d.width, Math.max(0, cx))), y: Math.round(Math.min(d.height, Math.max(0, cy))),
+    };
+    this.setTool('select');
+    this.add(it);
+    this.select(it.id);
+    return it;
+  }
+
+  /** Point du dessin sous un point de l'écran (pour un fichier lâché sur la planche). */
+  docPoint(clientX: number, clientY: number) {
+    const r = this.container.getBoundingClientRect();
+    const s = this.stage.scaleX();
+    return { x: (clientX - r.left - this.stage.x()) / s, y: (clientY - r.top - this.stage.y()) / s };
   }
 
   // ————— Modifications —————
