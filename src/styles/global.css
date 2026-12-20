@@ -184,6 +184,14 @@ main { flex: 1; display: flex; flex-direction: column; }
 .portrait { max-width: 260px; }
 .signature-big { width: 120px; height: 44px; border: 1px dashed var(--line); display: flex; align-items: center; justify-content: center; font-family: var(--font-label); font-size: 10px; color: var(--ink-2); }
 
+/* Module Babelio (à propos) : contenu fourni par Babelio, tenu dans la colonne */
+.babelio { max-width: 100%; overflow: hidden; overflow-wrap: anywhere; font-size: var(--fs-small); }
+.babelio h2 { margin: 0 0 8px; font-family: var(--font-hand); font-weight: 600; font-variation-settings: var(--hand-settings-soft); font-size: var(--fs-link); line-height: 1.2; }
+.babelio a { color: inherit; }
+.babelio h2 a { text-decoration: underline; text-decoration-color: var(--red); text-underline-offset: 3px; }
+.babelio img { max-width: 100%; height: auto; display: inline-block; }
+.babelio .Bfooter19820 { margin-top: 8px; }
+
 /* Texte de l'auteur sous la planche */
 .texte { display: flex; flex-direction: column; gap: 10px; }
 .texte p { margin: 0; max-width: 34em; text-wrap: pretty; }
