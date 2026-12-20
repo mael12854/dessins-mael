@@ -2,7 +2,7 @@
 n: 8
 series: questions-pour-des-millions
 tech: mixte
-title: "Questions pour des millions 002"
+title: "Questions pour des millions n° 2"
 date: "25.11.2026"
 lieu: "Journal TV"
 image: ./planche.png
