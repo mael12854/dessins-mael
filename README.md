@@ -85,6 +85,15 @@ Sans `image`, la planche s’affiche comme un emplacement hachuré. Sans aucun s
 
 Autoportrait et signature de la page « à propos » : déposer `src/assets/autoportrait.jpg` (carré) et `src/assets/signature.png`.
 
+## Lecteurs (Supabase)
+
+Projet Supabase « specimens » (région Paris). Le navigateur ne parle jamais directement à Supabase : tout passe par les routes du site.
+
+- **« J'aime »** (`/api/reactions`) : un par appareil (identifiant aléatoire tiré par le navigateur, aucune donnée personnelle), sous le texte de chaque spécimen. Table `reactions` fermée ; seules les fonctions `react` et `reaction_count` sont ouvertes à la clé publique (`SUPABASE_PUBLISHABLE_KEY`).
+- **Courrier des lecteurs** (page `/courrier`, `/api/courrier`) : un prénom facultatif, une lettre, une photo facultative (réduite à 1600 px dans le navigateur, 4 Mo max, vraie image vérifiée). Rien n'est affiché avant « Publier » dans l'admin (bouton « Courrier »). Table `courrier` et espace privé `courrier` (photos lues par liens temporaires), accessibles seulement avec la clé secrète `SUPABASE_SECRET_KEY` côté serveur. Anti-robots : champ piège, envoi trop rapide refusé, 30 lettres au plus par 10 minutes ; aucune adresse e-mail ni IP gardée.
+
+Variables Vercel : `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (publique), `SUPABASE_SECRET_KEY` (secrète, « Sensitive »).
+
 ## Lancer en local
 
 ```sh

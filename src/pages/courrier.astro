@@ -1,0 +1,208 @@
+---
+// Courrier des lecteurs : un formulaire pour écrire au musée, et les lettres publiées (choisies dans l'admin).
+// Les lettres sont lues par /api/courrier (Supabase) : elles apparaissent dès leur publication, sans reconstruire le site.
+import Base from '../layouts/Base.astro';
+---
+<Base title="Courrier des lecteurs" active="courrier" description="Courrier des lecteurs de Spécimens : écris un mot ou envoie la photo d’une carte au musée.">
+  <section class="pad courrier">
+    <div class="c-head">
+      <span class="label red">Boîte aux lettres du musée</span>
+      <h1 class="hand display">Courrier des lecteurs</h1>
+      <p class="c-intro">Un mot, une carte postale, un dessin ? Écris au musée. Chaque lettre est lue avant d’être affichée ici.</p>
+    </div>
+
+    <form class="c-form" data-form novalidate>
+      <fieldset>
+        <legend class="label">Écrire au musée</legend>
+        <label class="c-field"><span class="c-label">Ton prénom <em>(facultatif, affiché avec ta lettre)</em></span>
+          <input name="prenom" maxlength="40" autocomplete="given-name" placeholder="Léa" />
+        </label>
+        <label class="c-field"><span class="c-label">Ta lettre</span>
+          <textarea name="message" rows="5" maxlength="1500" required placeholder="Cher musée…"></textarea>
+          <span class="c-count meta" data-count>0 / 1500</span>
+        </label>
+        <div class="c-field">
+          <span class="c-label">Une photo <em>(facultatif : ta carte postale, un dessin…)</em></span>
+          <label class="c-photo" data-photo-zone>
+            <input type="file" name="photo" accept="image/*" hidden data-photo />
+            <img alt="" hidden data-photo-preview />
+            <span class="hand" data-photo-label>Joindre une photo</span>
+          </label>
+          <button type="button" class="c-link" data-photo-remove hidden>retirer la photo</button>
+        </div>
+        <!-- piège à robots : invisible pour les humains -->
+        <label class="c-trap" aria-hidden="true">Site web <input name="site" tabindex="-1" autocomplete="off" /></label>
+        <label class="c-check"><input type="checkbox" name="accord" value="oui" required /> J’accepte que ma lettre (avec mon prénom, s’il est rempli) soit publiée sur ce site.</label>
+        <p class="c-note meta">Pas d’adresse e-mail demandée : le musée ne pourra pas te répondre directement, mais il lit tout.</p>
+        <p class="c-msg" data-msg hidden></p>
+        <button class="c-btn" type="submit" data-send>Envoyer au musée</button>
+      </fieldset>
+    </form>
+    <div class="c-done" data-done hidden>
+      <p class="hand c-done-title">Lettre reçue, merci !</p>
+      <p>Elle sera lue avant d’être affichée sur cette page.</p>
+      <button type="button" class="c-link" data-again>écrire une autre lettre</button>
+    </div>
+
+    <section class="c-letters" aria-labelledby="c-letters-title">
+      <h2 class="label" id="c-letters-title">Lettres reçues</h2>
+      <p class="meta" data-letters-state>Ouverture de la boîte aux lettres…</p>
+      <ol class="c-list" data-letters></ol>
+    </section>
+  </section>
+
+  <script>
+    const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as T;
+    const form = $<HTMLFormElement>('[data-form]');
+    const started = Date.now();
+    let photo: Blob | null = null;
+
+    // — Lettres publiées —
+    const fmt = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+    async function loadLetters() {
+      const state = $('[data-letters-state]'), list = $('[data-letters]');
+      try {
+        const r = await fetch('/api/courrier');
+        if (!r.ok) throw new Error();
+        const { lettres } = await r.json() as { lettres: { id: string; prenom: string | null; message: string; imageUrl: string | null; date: string }[] };
+        list.replaceChildren(...lettres.map((l, i) => {
+          const li = document.createElement('li'); li.className = 'c-letter' + (i % 2 ? ' alt' : '');
+          if (l.imageUrl) {
+            const box = document.createElement('div'); box.className = 'c-letter-img';
+            const img = document.createElement('img'); img.src = l.imageUrl; img.alt = `Photo jointe à la lettre${l.prenom ? ` de ${l.prenom}` : ''}`; img.loading = 'lazy';
+            box.append(img); li.append(box);
+          }
+          const p = document.createElement('p'); p.className = 'c-letter-text'; p.textContent = l.message; li.append(p);
+          const sig = document.createElement('p'); sig.className = 'c-letter-sig';
+          sig.textContent = `— ${l.prenom || 'un lecteur'}${l.date ? `, ${fmt.format(new Date(l.date))}` : ''}`;
+          li.append(sig);
+          return li;
+        }));
+        state.textContent = lettres.length ? '' : 'La boîte aux lettres est encore vide : la première lettre sera peut-être la tienne.';
+        state.hidden = !lettres.length ? false : true;
+      } catch {
+        state.textContent = 'Le courrier n’a pas pu être ouvert pour l’instant.';
+      }
+    }
+    loadLetters();
+
+    // — Formulaire —
+    const ta = form.elements.namedItem('message') as HTMLTextAreaElement;
+    ta.addEventListener('input', () => { $('[data-count]').textContent = `${ta.value.length} / 1500`; });
+
+    /** Photo réduite à 1600 px (JPEG), assez pour la lire, légère à envoyer. */
+    async function shrink(file: File): Promise<Blob> {
+      try {
+        const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions);
+        const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+        const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+        const ctx = c.getContext('2d')!; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(bmp, 0, 0, c.width, c.height);
+        return await new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej()), 'image/jpeg', 0.85));
+      } catch { return file; } // format que le navigateur ne sait pas lire : envoyé tel quel (vérifié par le serveur)
+    }
+    const preview = $<HTMLImageElement>('[data-photo-preview]');
+    $<HTMLInputElement>('[data-photo]').addEventListener('change', async (e) => {
+      const f = (e.target as HTMLInputElement).files?.[0];
+      if (!f) return;
+      photo = await shrink(f);
+      preview.src = URL.createObjectURL(photo); preview.hidden = false;
+      $('[data-photo-label]').textContent = 'Changer de photo';
+      $('[data-photo-remove]').hidden = false;
+    });
+    $('[data-photo-remove]').addEventListener('click', () => {
+      photo = null; preview.hidden = true; preview.removeAttribute('src');
+      $<HTMLInputElement>('[data-photo]').value = '';
+      $('[data-photo-label]').textContent = 'Joindre une photo';
+      $('[data-photo-remove]').hidden = true;
+    });
+
+    const msg = $('[data-msg]');
+    const say = (t: string) => { msg.textContent = t; msg.hidden = !t; };
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (ta.value.trim().length < 2) return say('Écris au moins quelques mots.');
+      if (!(form.elements.namedItem('accord') as HTMLInputElement).checked) return say('Coche la case pour accepter que ta lettre puisse être publiée.');
+      const btn = $<HTMLButtonElement>('[data-send]'); btn.disabled = true; say('');
+      const fd = new FormData();
+      fd.set('prenom', (form.elements.namedItem('prenom') as HTMLInputElement).value);
+      fd.set('message', ta.value);
+      fd.set('site', (form.elements.namedItem('site') as HTMLInputElement).value);
+      fd.set('accord', 'oui');
+      fd.set('t', String(started));
+      if (photo) fd.set('photo', photo, 'photo.jpg');
+      try {
+        const r = await fetch('/api/courrier', { method: 'POST', body: fd });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || `Erreur ${r.status}`);
+        form.reset(); photo = null; preview.hidden = true; $('[data-count]').textContent = '0 / 1500';
+        $('[data-photo-label]').textContent = 'Joindre une photo'; $('[data-photo-remove]').hidden = true;
+        form.hidden = true; $('[data-done]').hidden = false;
+      } catch (err) { say((err as Error).message || 'La lettre n’est pas partie : réessaie.'); }
+      btn.disabled = false;
+    });
+    $('[data-again]').addEventListener('click', () => { $('[data-done]').hidden = true; form.hidden = false; });
+  </script>
+</Base>
+
+<style is:global>
+  /* global : les lettres sont créées par le script (les styles « scopés » ne les toucheraient pas) */
+  .courrier { display: flex; flex-direction: column; gap: 22px; padding-top: 26px; }
+  .c-head { display: flex; flex-direction: column; gap: 6px; }
+  .c-intro { margin: 2px 0 0; max-width: 34em; }
+  .c-form fieldset { border: 1.5px solid var(--ink); border-radius: var(--radius-hand); padding: 14px 16px 18px; margin: 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .c-form legend { padding: 0 6px; }
+  .c-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .c-label { font-family: var(--font-label); font-size: 12px; letter-spacing: .04em; color: var(--ink-2); }
+  .c-label em { font-style: normal; opacity: .8; }
+  .c-form input:not([type='checkbox']):not([type='file']), .c-form textarea {
+    font: inherit; font-size: 16px; color: var(--ink); background: var(--bg); border: 1.5px solid var(--ink); border-radius: 4px; padding: 9px 10px; width: 100%; min-height: 44px;
+  }
+  .c-form textarea { resize: vertical; min-height: 120px; }
+  .c-count { align-self: flex-end; font-size: 11px; }
+  .c-photo {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 96px; padding: 12px; cursor: pointer; text-align: center;
+    border: 2px dashed var(--line); border-radius: var(--radius-hand-alt);
+    background-color: var(--placeholder); background-image: repeating-linear-gradient(135deg, transparent 0 10px, var(--hatch-line) 10px 11px);
+  }
+  .c-photo:hover { border-color: var(--red); color: var(--red); }
+  .c-photo img { max-width: 100%; max-height: 240px; object-fit: contain; }
+  .c-link { align-self: flex-start; font-family: var(--font-label); font-size: 13px; color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--red); text-underline-offset: 3px; min-height: 32px; }
+  .c-trap { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+  .c-check { display: flex; align-items: flex-start; gap: 10px; font-size: 15px; }
+  .c-check input { flex: none; width: 20px; height: 20px; margin-top: 2px; accent-color: var(--red); }
+  .c-note { margin: -4px 0 0; }
+  .c-msg { margin: 0; font-family: var(--font-label); font-size: 13px; color: var(--red); }
+  .c-btn {
+    align-self: flex-start; min-height: 44px; padding: 8px 18px; border: 2px solid var(--ink); border-radius: var(--radius-hand); background: var(--ink); color: var(--bg);
+    font-family: var(--font-hand); font-weight: 600; font-variation-settings: var(--hand-settings-soft); font-size: 17px;
+  }
+  .c-btn:hover { background: var(--red); border-color: var(--red); color: var(--bg); }
+  .c-btn[disabled] { opacity: .5; pointer-events: none; }
+  .c-done { display: flex; flex-direction: column; gap: 6px; padding: 16px; border: 1.5px dashed var(--line); }
+  .c-done p { margin: 0; }
+  .c-done-title { font-size: 22px; font-weight: 700; color: var(--red); }
+
+  .c-letters { display: flex; flex-direction: column; gap: 14px; padding-top: 8px; }
+  .c-letters h2 { margin: 0; font-weight: 400; }
+  .c-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .c-letter {
+    display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; background: var(--sheet); box-shadow: var(--shadow-thumb);
+    transform: rotate(-.6deg);
+  }
+  .c-letter.alt { transform: rotate(.5deg); }
+  .c-letter-img img { width: 100%; height: auto; display: block; }
+  .c-letter-text { margin: 0; white-space: pre-line; overflow-wrap: anywhere; font-family: var(--font-hand); font-weight: 500; font-variation-settings: var(--hand-settings-note); font-size: 18px; line-height: 1.35; color: #1A1816; }
+  .c-letter-sig { margin: 0; align-self: flex-end; font-family: var(--font-label); font-size: 12px; color: #4A4640; }
+  @media (prefers-color-scheme: dark) {
+    .c-letter { background: #23201D; box-shadow: none; border: 1px solid var(--line); }
+    .c-letter-text { color: var(--ink); }
+    .c-letter-sig { color: var(--ink-2); }
+  }
+  @media (min-width: 960px) {
+    .courrier { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 22px 56px; padding-top: 34px; align-items: start; }
+    .c-head { grid-column: 1 / -1; }
+    .c-form, .c-done { grid-column: 1; position: sticky; top: 28px; }
+    .c-letters { grid-column: 2; grid-row: 2; padding-top: 0; }
+    .c-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>

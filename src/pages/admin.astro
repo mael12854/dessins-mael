@@ -46,6 +46,7 @@ const specs = await Promise.all(
         <button class="btn" type="button" data-new>+ Nouveau spécimen</button>
         <a class="btn ghost" href="/admin/studio">Studio</a>
         <button class="btn ghost" type="button" data-open-series>Séries</button>
+        <button class="btn ghost" type="button" data-open-courrier hidden>Courrier <span class="badge" data-courrier-badge></span></button>
         <button class="btn ghost" type="button" data-logout>Se déconnecter</button>
       </div>
       <ol class="admin-list" data-list></ol>
@@ -53,6 +54,21 @@ const specs = await Promise.all(
     </div>
 
     <!-- Séries -->
+    <!-- Courrier des lecteurs -->
+    <div class="admin-form" data-view="courrier" hidden>
+      <button class="hlink small" type="button" data-courrier-back>← retour à la liste</button>
+      <h2 class="hand title">Courrier des lecteurs</h2>
+      <p class="meta" style="margin:0;">Les lettres envoyées depuis la page « courrier ». Rien n’est affiché sur le site avant « Publier ».</p>
+      <div class="seg-filter row" data-courrier-filter>
+        <button class="btn ghost" type="button" data-f="pending" aria-pressed="true">À lire</button>
+        <button class="btn ghost" type="button" data-f="published" aria-pressed="false">Publiées</button>
+        <button class="btn ghost" type="button" data-f="rejected" aria-pressed="false">Refusées</button>
+      </div>
+      <p class="msg" data-courrier-msg hidden></p>
+      <ol class="courrier-list" data-courrier-list></ol>
+      <p class="meta" data-courrier-empty hidden>Aucune lettre ici.</p>
+    </div>
+
     <div class="admin-form" data-view="series" hidden>
       <button class="hlink small" type="button" data-series-back>← retour à la liste</button>
       <h2 class="hand title">Séries</h2>
@@ -235,7 +251,14 @@ const specs = await Promise.all(
   .page-row .btn { min-width: 44px; padding: 6px 10px; }
   .page-row input { flex-basis: 100%; }
   @media (prefers-color-scheme: dark) { .page-row img { background: transparent; filter: invert(1) hue-rotate(180deg); mix-blend-mode: screen; } }
-  .admin-item .badge { font-family: var(--font-label); font-size: 11px; color: var(--red); }
+  .admin-item .badge, .btn .badge { font-family: var(--font-label); font-size: 11px; color: var(--red); }
+  .seg-filter .btn[aria-pressed='true'] { background: var(--ink); color: var(--bg); }
+  .courrier-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px; }
+  .lettre { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border: 1.5px solid var(--ink); border-radius: var(--radius-hand); }
+  .lettre img { max-width: 100%; max-height: 280px; object-fit: contain; display: block; }
+  .lettre-text { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+  .lettre .meta { margin: 0; }
+  .lettre .btn { min-height: 40px; padding: 4px 12px; font-size: 15px; }
 </style>
 
 <script>
@@ -259,7 +282,7 @@ const specs = await Promise.all(
   type ImgKey = (typeof IMG_KEYS)[number];
 
   const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
-  const views = { login: $('[data-view=login]'), list: $('[data-view=list]'), form: $<HTMLFormElement>('[data-view=form]'), series: $('[data-view=series]') };
+  const views = { login: $('[data-view=login]'), list: $('[data-view=list]'), form: $<HTMLFormElement>('[data-view=form]'), series: $('[data-view=series]'), courrier: $('[data-view=courrier]') };
   type Serie = { id: string; label: string; fiche: boolean };
   let seriesList: Serie[] = JSON.parse($('#series-data').textContent || '[]');
   const hasFicheSeries = (id: string) => !!seriesList.find((x) => x.id === id)?.fiche;
@@ -292,6 +315,8 @@ const specs = await Promise.all(
     $('[data-nogithub]').hidden = r.github;
     bigUploads = !!r.bigUploads;
     blobMode = r.blobMode ?? null;
+    $('[data-open-courrier]').hidden = !r.courrier;
+    if (r.courrier) refreshCourrierBadge();
     renderList(); show('list');
     pickStudioImage();
   }
@@ -690,6 +715,54 @@ const specs = await Promise.all(
       li.append(label, fiche, tools); ol.append(li);
     });
   }
+  // — Courrier des lecteurs —
+  type Lettre = { id: string; prenom: string | null; message: string; imageUrl: string | null; created_at: string; status: 'pending' | 'published' | 'rejected' };
+  let lettres: Lettre[] = [];
+  let courrierFilter: Lettre['status'] = 'pending';
+  const dateFmt = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
+  async function loadCourrier() {
+    const r = await api({ action: 'courrier-list' });
+    lettres = r.lettres;
+    const n = lettres.filter((l) => l.status === 'pending').length;
+    $('[data-courrier-badge]').textContent = n ? `(${n} à lire)` : '';
+  }
+  async function refreshCourrierBadge() { try { await loadCourrier(); } catch {} }
+  function renderCourrier() {
+    const ol = $('[data-courrier-list]'); ol.innerHTML = '';
+    document.querySelectorAll<HTMLButtonElement>('[data-courrier-filter] [data-f]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.f === courrierFilter)));
+    const shown = lettres.filter((l) => l.status === courrierFilter);
+    $('[data-courrier-empty]').hidden = shown.length > 0;
+    for (const l of shown) {
+      const li = document.createElement('li'); li.className = 'lettre';
+      if (l.imageUrl) { const a = document.createElement('a'); a.href = l.imageUrl; a.target = '_blank'; a.rel = 'noopener'; const img = document.createElement('img'); img.src = l.imageUrl; img.alt = 'Photo jointe'; a.append(img); li.append(a); }
+      const p = document.createElement('p'); p.className = 'lettre-text'; p.textContent = l.message;
+      const meta = document.createElement('p'); meta.className = 'meta'; meta.textContent = `${l.prenom || 'sans prénom'} · ${dateFmt.format(new Date(l.created_at))}`;
+      const row = document.createElement('div'); row.className = 'row';
+      const act = (label: string, cls: string, fn: () => Promise<unknown>) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = `btn ${cls}`; b.textContent = label;
+        b.addEventListener('click', async () => {
+          b.disabled = true;
+          try { await fn(); await loadCourrier(); renderCourrier(); }
+          catch (err) { setMsg($('[data-courrier-msg]'), (err as Error).message); b.disabled = false; }
+        });
+        return b;
+      };
+      if (l.status !== 'published') row.append(act('Publier', '', () => api({ action: 'courrier-status', id: l.id, status: 'published' })));
+      if (l.status === 'published') row.append(act('Retirer du site', 'ghost', () => api({ action: 'courrier-status', id: l.id, status: 'pending' })));
+      if (l.status === 'pending') row.append(act('Refuser', 'ghost', () => api({ action: 'courrier-status', id: l.id, status: 'rejected' })));
+      if (l.status === 'rejected') row.append(act('Remettre à lire', 'ghost', () => api({ action: 'courrier-status', id: l.id, status: 'pending' })));
+      row.append(act('Supprimer', 'danger', async () => { if (!confirm('Supprimer définitivement cette lettre (et sa photo) ?')) throw new Error(''); return api({ action: 'courrier-delete', id: l.id }); }));
+      li.append(p, meta, row); ol.append(li);
+    }
+  }
+  $('[data-open-courrier]').addEventListener('click', async () => {
+    setMsg($('[data-courrier-msg]'), 'Ouverture du courrier…', true); show('courrier');
+    try { await loadCourrier(); setMsg($('[data-courrier-msg]'), ''); } catch (err) { setMsg($('[data-courrier-msg]'), (err as Error).message); }
+    renderCourrier();
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-courrier-filter] [data-f]').forEach((b) => b.addEventListener('click', () => { courrierFilter = b.dataset.f as Lettre['status']; renderCourrier(); }));
+  $('[data-courrier-back]').addEventListener('click', () => { renderList(); show('list'); });
+
   $('[data-open-series]').addEventListener('click', () => {
     draft = seriesList.map((x) => ({ ...x }));
     setMsg($('[data-series-msg]'), '');

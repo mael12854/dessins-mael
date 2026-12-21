@@ -1,5 +1,5 @@
 ---
-interface Props { active?: 'collection' | 'apropos' }
+interface Props { active?: 'collection' | 'courrier' | 'apropos' }
 const { active } = Astro.props;
 ---
 <header class="site-header">
@@ -11,6 +11,10 @@ const { active } = Astro.props;
     <a href="/collection/" class="nav-link" aria-current={active === 'collection' ? 'page' : undefined}>
       <span>la collection</span>
       <span class="nav-line"><svg width="100%" height="7" viewBox="0 0 100 7" preserveAspectRatio="none" aria-hidden="true" style="display:block"><path d="M1 4 C 14 1.5, 24 6, 38 3.5 S 62 2, 74 4.5 S 92 5.5, 99 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" vector-effect="non-scaling-stroke"></path></svg></span>
+    </a>
+ <a href="/courrier/" class="nav-link" aria-current={active === 'courrier' ? 'page' : undefined}>
+      <span>courrier</span>
+      <span class="nav-line"><svg width="100%" height="7" viewBox="0 0 100 7" preserveAspectRatio="none" aria-hidden="true" style="display:block"><path d="M1 4.5 C 16 2, 30 6, 46 3.5 S 70 2.5, 82 4.5 S 95 4, 99 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" vector-effect="non-scaling-stroke"></path></svg></span>
     </a>
     <a href="/a-propos/" class="nav-link" aria-current={active === 'apropos' ? 'page' : undefined}>
       <span>à propos</span>

@@ -3,6 +3,7 @@ import { commit, createBlob, listDir, readText, HttpError, type Change } from '.
 import { codeOk } from '../../lib/auth';
 import { blobAuth, blobEnabled, blobMode, cleanOldUploads, takeUpload } from '../../lib/blob-store';
 import seriesData from '../../data/series.json';
+import { db, storage, withImages, supabaseReady, type Lettre } from '../../lib/supabase-server';
 
 export const prerender = false;
 
@@ -184,6 +185,26 @@ async function save(body: any) {
   return { ok: true, folder, commit: sha };
 }
 
+// — Courrier des lecteurs : lecture, publication, refus, suppression —
+const idOk = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f-]{36}$/.test(v);
+async function courrierList() {
+  const rows = await db.select<Lettre>('courrier', 'select=*&order=created_at.desc&limit=200');
+  return { ok: true, lettres: await withImages(rows) };
+}
+async function courrierStatus(body: any) {
+  if (!idOk(body.id) || !['pending', 'published', 'rejected'].includes(body.status)) throw new HttpError(400, 'Demande invalide.');
+  const r = await db.update('courrier', `id=eq.${body.id}`, { status: body.status, published_at: body.status === 'published' ? new Date().toISOString() : null });
+  if (!r.length) throw new HttpError(404, 'Cette lettre n’existe plus.');
+  return { ok: true };
+}
+async function courrierDelete(body: any) {
+  if (!idOk(body.id)) throw new HttpError(400, 'Demande invalide.');
+  const r = await db.remove<Lettre>('courrier', `id=eq.${body.id}`);
+  const img = r[0]?.image;
+  if (img) await storage.remove('courrier', [img]);
+  return { ok: true };
+}
+
 async function saveSeries(body: any) {
   const raw = Array.isArray(body.series) ? body.series : [];
   if (!raw.length || raw.length > 30) throw new HttpError(400, 'Liste de séries invalide.');
@@ -229,7 +250,7 @@ export const POST: APIRoute = async ({ request }) => {
     switch (body.action) {
       case 'login':
         cleanOldUploads(blobAuth(request)).catch(() => {}); // ménage des envois abandonnés, sans faire attendre
-        return json(200, { ok: true, github: !!process.env.GITHUB_TOKEN, bigUploads: blobEnabled(), blobMode: blobMode() });
+        return json(200, { ok: true, github: !!process.env.GITHUB_TOKEN, bigUploads: blobEnabled(), blobMode: blobMode(), courrier: supabaseReady() });
       case 'blob-from-store': {
         // Grande image déposée par le navigateur dans Vercel Blob : on la range dans GitHub.
         const { base64, ext, size } = await takeUpload(body.url, blobAuth(request));
@@ -244,6 +265,12 @@ export const POST: APIRoute = async ({ request }) => {
         return json(200, await save(body));
       case 'series':
         return json(200, await saveSeries(body));
+      case 'courrier-list':
+        return json(200, await courrierList());
+      case 'courrier-status':
+        return json(200, await courrierStatus(body));
+      case 'courrier-delete':
+        return json(200, await courrierDelete(body));
       case 'delete':
         return json(200, await remove(body));
       default:
