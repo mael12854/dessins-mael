@@ -7,9 +7,9 @@ import {
   FONTS, baseSize, cssFamily, displayText, fontStyle, layerOf, migrate, newArrow, newBubble, newLabel, newText, uid,
 } from './model';
 
-export type Tool = 'select' | 'text' | 'label' | 'bubble-oval' | 'bubble-rect' | 'bubble-thought' | 'arrow' | 'marker' | 'pen';
+export type Tool = 'select' | 'text' | 'label' | 'bubble-oval' | 'bubble-rect' | 'bubble-thought' | 'arrow' | 'marker' | 'pen' | 'watercolor';
 /** Outils qui tracent à main levée (gros feutre pour cacher, stylo pour dessiner). */
-export const isDraw = (t: Tool) => t === 'marker' || t === 'pen';
+export const isDraw = (t: Tool) => t === 'marker' || t === 'pen' || t === 'watercolor';
 export type View = 'clean' | 'original' | 'compare';
 
 export interface EditorEvents {
@@ -30,6 +30,8 @@ export class Editor {
   readonly stage: Konva.Stage;
   private bg = new Konva.Layer();
   private images = new Konva.Layer();
+  /** Aquarelle : calque mélangé au dessin en « produit » (multiply), à l'écran comme à l'export. */
+  private paint = new Konva.Layer();
   private masks = new Konva.Layer();
   private bubbles = new Konva.Layer();
   private texts = new Konva.Layer();
@@ -51,8 +53,9 @@ export class Editor {
   /** Réglages du gros feutre. */
   marker = { size: 0, color: 'auto' as string };
   pen = { size: 0, color: '#1A1816' as string };
+  watercolor = { size: 0, color: '#5B9BD5' as string, opacity: 0.45 };
   /** Réglages de l'outil de tracé actif. */
-  get brush() { return this.tool === 'pen' ? this.pen : this.marker; }
+  get brush(): { size: number; color: string; opacity?: number } { return this.tool === 'pen' ? this.pen : this.tool === 'watercolor' ? this.watercolor : this.marker; }
   /** Couleur du papier de l'original (pour le feutre « couleur du fond »). */
   private paper = '#FFFFFF';
 
@@ -76,7 +79,8 @@ export class Editor {
     this.cleanGroup.add(this.cleanImg);
     this.bg.add(this.origImg, this.cleanGroup);
     this.ui.add(this.divider, this.dividerHandle, this.tr, this.tailHandle, ...this.arrowHandles, this.brushCursor);
-    this.stage.add(this.bg, this.images, this.masks, this.bubbles, this.texts, this.ui);
+    this.stage.add(this.bg, this.images, this.paint, this.masks, this.bubbles, this.texts, this.ui);
+    this.paint.getNativeCanvasElement().style.mixBlendMode = 'multiply';
     this.bindStage();
     this.bindHandles();
     new ResizeObserver(() => this.resize()).observe(container);
@@ -92,6 +96,7 @@ export class Editor {
     this.paper = paper;
     if (!this.marker.size) this.marker.size = Math.round(baseSize(doc) * 1.4);
     if (!this.pen.size) this.pen.size = Math.max(3, Math.round(baseSize(doc) * 0.12));
+    if (!this.watercolor.size) this.watercolor.size = Math.round(baseSize(doc) * 1.8);
     this.origImg.setAttrs({ image: orig, width: doc.width, height: doc.height });
     this.cleanImg.setAttrs({ image: clean, width: doc.width, height: doc.height });
     this.history = [JSON.stringify(doc)];
@@ -104,17 +109,17 @@ export class Editor {
   }
 
   // ————— Rendu —————
-  private layerNode(k: LayerKey) { return k === 'texts' ? this.texts : k === 'bubbles' ? this.bubbles : k === 'masks' ? this.masks : k === 'images' ? this.images : this.bg; }
+  private layerNode(k: LayerKey) { return k === 'texts' ? this.texts : k === 'bubbles' ? this.bubbles : k === 'masks' ? this.masks : k === 'images' ? this.images : k === 'paint' ? this.paint : this.bg; }
 
   render() {
     const d = this.doc;
     this.bg.visible(d.layers.drawing.visible);
-    for (const k of ['images', 'masks', 'bubbles', 'texts'] as const) {
+    for (const k of ['images', 'paint', 'masks', 'bubbles', 'texts'] as const) {
       this.layerNode(k).visible(d.layers[k].visible);
       this.layerNode(k).listening(!d.layers[k].locked);
     }
     const alive = new Set<string>();
-    const order: Record<string, number> = { images: 0, masks: 0, bubbles: 0, texts: 0 };
+    const order: Record<string, number> = { images: 0, paint: 0, masks: 0, bubbles: 0, texts: 0 };
     for (const it of d.items) {
       alive.add(it.id);
       let node = this.nodes.get(it.id);
@@ -258,6 +263,7 @@ export class Editor {
       (node as unknown as Konva.Line).setAttrs({
         x: 0, y: 0, points: it.points, strokeWidth: it.size, stroke: this.strokeColor(it.color),
         hitStrokeWidth: Math.max(it.size, 20), draggable: !isDraw(this.tool),
+        ...this.strokeLook(it.brush, it.color, it.size, it.opacity),
       });
     } else {
       const len = Math.hypot(it.x2 - it.x1, it.y2 - it.y1) || 1;
@@ -393,7 +399,7 @@ export class Editor {
   }
 
   /** Règle l'outil de tracé actif (feutre ou stylo). */
-  setBrush(p: Partial<{ size: number; color: string }>) {
+  setBrush(p: Partial<{ size: number; color: string; opacity: number }>) {
     Object.assign(this.brush, p);
     this.brushCursor.radius(this.brush.size / 2);
     this.ui.batchDraw();
@@ -412,6 +418,16 @@ export class Editor {
     return bg === 'original' ? this.paper : '#FFFFFF';
   }
 
+  /** Rendu d'un trait : net (stylo, feutre) ou lavis d'aquarelle (transparent, bords fondus, couches qui se superposent). */
+  private strokeLook(brush: 'watercolor' | undefined, color: string, size: number, opacity = 0.45) {
+    if (brush !== 'watercolor') return { opacity: 1, globalCompositeOperation: 'source-over' as const, shadowEnabled: false, tension: 0.35 };
+    return {
+      opacity, globalCompositeOperation: 'multiply' as const, tension: 0.45,
+      shadowEnabled: true, shadowColor: color, shadowBlur: size * 0.45, shadowOpacity: 0.9, shadowForStrokeEnabled: true,
+    };
+  }
+  private drawLayer() { return this.tool === 'watercolor' ? this.paint : this.masks; }
+
   private refreshStrokes() {
     for (const it of this.doc.items) {
       if (it.type !== 'stroke') continue;
@@ -426,13 +442,16 @@ export class Editor {
     if (window.TouchEvent && e.evt instanceof TouchEvent && e.evt.touches.length > 1) return;
     const p = this.masks.getRelativePointerPosition();
     if (!p) return;
+    const wc = this.tool === 'watercolor';
     const line = new Konva.Line({
       points: [p.x, p.y, p.x + 0.01, p.y], stroke: this.strokeColor(this.brush.color), strokeWidth: this.brush.size,
-      lineCap: 'round', lineJoin: 'round', tension: 0.35, listening: false,
+      lineCap: 'round', lineJoin: 'round', listening: false,
+      ...this.strokeLook(wc ? 'watercolor' : undefined, this.brush.color, this.brush.size, this.brush.opacity),
     });
-    this.masks.add(line);
+    const layer = this.drawLayer();
+    layer.add(line);
     this.drawing = { line, points: [p.x, p.y] };
-    this.masks.batchDraw();
+    layer.batchDraw();
   }
 
   private moveStroke() {
@@ -448,7 +467,7 @@ export class Editor {
     if (Math.hypot(p.x - d.points[n - 2], p.y - d.points[n - 1]) < Math.max(1, this.brush.size * 0.08)) return;
     d.points.push(p.x, p.y);
     d.line.points(d.points);
-    this.masks.batchDraw();
+    d.line.getLayer()?.batchDraw();
   }
 
   private endStroke() {
@@ -458,14 +477,16 @@ export class Editor {
     d.line.destroy();
     const pts = d.points.length >= 4 ? d.points : [d.points[0], d.points[1], d.points[0] + 0.01, d.points[1]];
     const it: StrokeItem = { id: uid(), type: 'stroke', points: pts.map((v) => Math.round(v * 10) / 10), size: this.brush.size, color: this.brush.color };
+    if (this.tool === 'watercolor') { it.brush = 'watercolor'; it.opacity = this.watercolor.opacity; }
     this.add(it);
   }
 
   private cancelStroke() {
     if (!this.drawing) return;
+    const layer = this.drawing.line.getLayer();
     this.drawing.line.destroy();
     this.drawing = null;
-    this.masks.batchDraw();
+    layer?.batchDraw();
   }
 
   private bindStage() {
@@ -772,7 +793,17 @@ export class Editor {
     st.position({ x: 0, y: 0 });
     let canvas: HTMLCanvasElement;
     try {
-      canvas = st.toCanvas({ x: 0, y: 0, width: this.doc.width, height: this.doc.height, pixelRatio: ratio, imageSmoothingEnabled: true });
+      // Calque par calque, comme Konva, mais l'aquarelle est posée en « produit » sur ce qui est dessous (comme à l'écran).
+      canvas = document.createElement('canvas');
+      canvas.width = Math.round(this.doc.width * ratio); canvas.height = Math.round(this.doc.height * ratio);
+      const ctx = canvas.getContext('2d')!;
+      for (const layer of st.getLayers()) {
+        if (!layer.isVisible()) continue;
+        const c = layer.toCanvas({ x: 0, y: 0, width: this.doc.width, height: this.doc.height, pixelRatio: ratio, imageSmoothingEnabled: true });
+        ctx.globalCompositeOperation = layer === this.paint ? 'multiply' : 'source-over';
+        ctx.drawImage(c, 0, 0, canvas.width, canvas.height);
+      }
+      ctx.globalCompositeOperation = 'source-over';
     } finally {
       st.scale({ x: saved.scale, y: saved.scale });
       st.position(saved.pos);

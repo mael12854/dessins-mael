@@ -73,7 +73,7 @@ export interface ArrowItem {
   width: number;
 }
 
-/** Trait de gros feutre (pour masquer l'écriture à la main). */
+/** Trait à main levée : gros feutre (masquer l'écriture), stylo, ou aquarelle. */
 export interface StrokeItem {
   id: string;
   type: 'stroke';
@@ -81,7 +81,23 @@ export interface StrokeItem {
   size: number;
   /** 'auto' = couleur du papier (blanc si le fond est nettoyé). */
   color: 'auto' | string;
+  /** Aquarelle : lavis transparent mélangé au dessin (les traits noirs restent noirs). */
+  brush?: 'watercolor';
+  /** Intensité de l'aquarelle (0 à 1). */
+  opacity?: number;
 }
+
+/** Couleurs d'aquarelle proposées (godets). */
+export const WATERCOLORS = [
+  { value: '#5B9BD5', label: 'Bleu ciel' },
+  { value: '#E06666', label: 'Rouge pommettes' },
+  { value: '#F1C232', label: 'Jaune' },
+  { value: '#6AA84F', label: 'Vert' },
+  { value: '#C9894B', label: 'Ocre' },
+  { value: '#8E7CC3', label: 'Violet' },
+  { value: '#5D6D7E', label: 'Gris de Payne' },
+];
+export const isWatercolor = (it: Item) => it.type === 'stroke' && it.brush === 'watercolor';
 
 /** Image posée sur le dessin (carte du courrier des lecteurs, photo…). Le fichier est gardé à part (IndexedDB « assets »). */
 export interface ImageItem {
@@ -100,9 +116,9 @@ export interface ImageItem {
 }
 
 export type Item = TextItem | BubbleItem | ArrowItem | StrokeItem | ImageItem;
-export type LayerKey = 'drawing' | 'images' | 'masks' | 'bubbles' | 'texts';
+export type LayerKey = 'drawing' | 'images' | 'paint' | 'masks' | 'bubbles' | 'texts';
 export const layerOf = (it: Item): LayerKey =>
-  it.type === 'text' ? 'texts' : it.type === 'stroke' ? 'masks' : it.type === 'image' ? 'images' : 'bubbles';
+  it.type === 'text' ? 'texts' : it.type === 'stroke' ? (it.brush === 'watercolor' ? 'paint' : 'masks') : it.type === 'image' ? 'images' : 'bubbles';
 
 export interface LayerState { visible: boolean; locked: boolean }
 export interface Doc {
@@ -123,6 +139,7 @@ export const newDoc = (width: number, height: number): Doc => ({
   layers: {
     drawing: { visible: true, locked: true },
     images: { visible: true, locked: false },
+    paint: { visible: true, locked: false },
     masks: { visible: true, locked: false },
     bubbles: { visible: true, locked: false },
     texts: { visible: true, locked: false },
@@ -173,6 +190,7 @@ export function newArrow(d: Doc, x: number, y: number): ArrowItem {
 export function migrate(d: Doc): Doc {
   d.layers.masks ??= { visible: true, locked: false };
   d.layers.images ??= { visible: true, locked: false };
+  d.layers.paint ??= { visible: true, locked: false };
   return d;
 }
 
@@ -184,6 +202,7 @@ export const fontStyle = (it: TextStyle) => `${it.italic ? 'italic ' : ''}${it.w
 
 export function describe(it: Item): string {
   if (it.type === 'arrow') return 'Flèche';
+  if (it.type === 'stroke' && it.brush === 'watercolor') return 'Aquarelle';
   if (it.type === 'stroke') return it.color === 'auto' ? 'Trait de feutre (couleur du papier)' : 'Trait';
   if (it.type === 'image') return `Image : ${it.name.length > 24 ? it.name.slice(0, 23) + '…' : it.name}`;
   const t = it.text.replace(/\s+/g, ' ').trim() || '(vide)';

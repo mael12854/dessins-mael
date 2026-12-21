@@ -1,6 +1,6 @@
 // Panneau latéral : propriétés de l'élément sélectionné, ou calques.
 import { isDraw, type Editor } from './editor';
-import { COLORS, FONTS, type BubbleItem, type FontKey, type ImageItem, type Item, type LayerKey, type StrokeItem, type TextItem, baseSize, describe, layerOf } from './model';
+import { COLORS, FONTS, WATERCOLORS, type BubbleItem, type FontKey, type ImageItem, type Item, type LayerKey, type StrokeItem, type TextItem, baseSize, describe, layerOf } from './model';
 
 type El = HTMLElement;
 const h = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, any> = {}, ...kids: (Node | string | null | undefined)[]) => {
@@ -24,11 +24,11 @@ function segmented<T extends string>(value: T, options: [T, string, string?][], 
       h('button', { type: 'button', class: v === value ? 'on' : '', 'aria-pressed': String(v === value), title: title ?? label, onclick: () => onPick(v) }, label)));
 }
 
-function colorPicker(value: string, onPick: (v: string) => void) {
+function colorPicker(value: string, onPick: (v: string) => void, palette: { value: string; label: string }[] = COLORS) {
   const custom = h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(value) ? value : '#000000', title: 'Autre couleur', 'aria-label': 'Autre couleur' }) as HTMLInputElement;
   custom.addEventListener('change', () => onPick(custom.value));
   return h('div', { class: 'swatches' },
-    ...COLORS.map((c) => h('button', {
+    ...palette.map((c) => h('button', {
       type: 'button', class: 'sw' + (c.value.toLowerCase() === value.toLowerCase() ? ' on' : ''),
       style: `--c:${c.value}`, title: c.label, 'aria-label': c.label, onclick: () => onPick(c.value),
     })),
@@ -77,6 +77,15 @@ export class Panel {
 
   private markerSettings(): El {
     const ed = this.ed;
+    if (ed.tool === 'watercolor') {
+      return h('div', { class: 'props marker-box' },
+        h('h3', { class: 'p-title' }, 'Aquarelle'),
+        h('p', { class: 'hint' }, 'Peins en couleur par-dessus le dessin : les traits noirs restent noirs, et les couches qui se croisent foncent comme un vrai lavis. Deux doigts pour zoomer, Ctrl+Z pour annuler une touche.'),
+        field('Taille du pinceau', number(ed.watercolor.size, 4, Math.max(120, baseSize(ed.doc) * 10), 1, (v) => ed.setBrush({ size: v }))),
+        field('Intensité', number(Math.round(ed.watercolor.opacity * 100), 10, 90, 5, (v) => ed.setBrush({ opacity: v / 100 }))),
+        field('Couleur', colorPicker(ed.watercolor.color, (v) => { ed.setBrush({ color: v }); this.render(); }, WATERCOLORS)),
+      );
+    }
     if (ed.tool === 'pen') {
       return h('div', { class: 'props marker-box' },
         h('h3', { class: 'p-title' }, 'Stylo'),
@@ -108,10 +117,16 @@ export class Panel {
     const set = (p: Partial<Item>) => ed.patch(it.id, p);
     const wrap = h('div', { class: 'props' });
     this.textArea = null;
-    const title = it.type === 'image' ? 'Image' : it.type === 'text' ? 'Texte' : it.type === 'arrow' ? 'Flèche' : it.type === 'stroke' ? (it.color === 'auto' ? 'Trait de feutre' : 'Trait') : it.shape === 'thought' ? 'Bulle de pensée' : 'Bulle';
+    const title = it.type === 'stroke' && it.brush === 'watercolor' ? 'Aquarelle' : it.type === 'image' ? 'Image' : it.type === 'text' ? 'Texte' : it.type === 'arrow' ? 'Flèche' : it.type === 'stroke' ? (it.color === 'auto' ? 'Trait de feutre' : 'Trait') : it.shape === 'thought' ? 'Bulle de pensée' : 'Bulle';
     wrap.append(h('h3', { class: 'p-title' }, title));
 
-    if (it.type === 'stroke') {
+    if (it.type === 'stroke' && it.brush === 'watercolor') {
+      wrap.append(
+        field('Taille du pinceau', number(it.size, 4, Math.max(120, baseSize(ed.doc) * 10), 1, (v) => { ed.patch(it.id, { size: v } as Partial<StrokeItem>, false); ed.commitSoon(); })),
+        field('Intensité', number(Math.round((it.opacity ?? 0.45) * 100), 10, 90, 5, (v) => { ed.patch(it.id, { opacity: v / 100 } as Partial<StrokeItem>, false); ed.commitSoon(); })),
+        field('Couleur', colorPicker(it.color, (v) => { set({ color: v } as Partial<StrokeItem>); this.render(); }, WATERCOLORS)),
+      );
+    } else if (it.type === 'stroke') {
       wrap.append(
         field('Épaisseur', number(it.size, 4, Math.max(60, baseSize(ed.doc) * 8), 1, (v) => { ed.patch(it.id, { size: v } as Partial<StrokeItem>, false); ed.commitSoon(); })),
         field('Couleur', this.strokeColorPicker(it.color, (v) => { set({ color: v } as Partial<StrokeItem>); this.render(); })),
@@ -215,7 +230,7 @@ export class Panel {
         items.length
           ? h('ol', { class: 'layer-items' }, ...items.map((x) => h('li', {},
               h('button', { type: 'button', class: sel?.id === x.id ? 'on' : '', disabled: L.locked || !L.visible, onclick: () => { ed.select(x.id); this.setTab('props'); } }, describe(x)))))
-          : h('p', { class: 'hint' }, key === 'texts' ? 'Outil « Texte », puis touche le dessin.' : key === 'masks' ? 'Outils « Stylo » pour dessiner, « Feutre » pour cacher une écriture.' : key === 'images' ? 'Bouton « Image » (ou glisse un fichier sur la planche) pour poser une carte ou une photo.' : 'Outils « Bulle », « Pensée » ou « Flèche ».'),
+          : h('p', { class: 'hint' }, key === 'texts' ? 'Outil « Texte », puis touche le dessin.' : key === 'masks' ? 'Outils « Stylo » pour dessiner, « Feutre » pour cacher une écriture.' : key === 'paint' ? 'Outil « Aquarelle » pour mettre le dessin en couleur.' : key === 'images' ? 'Bouton « Image » (ou glisse un fichier sur la planche) pour poser une carte ou une photo.' : 'Outils « Bulle », « Pensée » ou « Flèche ».'),
       );
     };
     const draw = d.layers.drawing;
@@ -224,6 +239,7 @@ export class Panel {
       section('texts', 'Textes'),
       section('bubbles', 'Bulles et annotations'),
       section('masks', 'Traits (stylo, feutre)'),
+      section('paint', 'Aquarelle'),
       section('images', 'Images (cartes, photos)'),
       h('section', { class: 'layer' + (draw.visible ? '' : ' hidden') },
         h('header', { class: 'layer-head' },

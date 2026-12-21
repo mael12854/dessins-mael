@@ -63,12 +63,13 @@ const editor = new Editor($<HTMLDivElement>('[data-canvas]'), {
       text: 'Touche la planche à l’endroit du texte', label: 'Touche la planche pour placer l’étiquette', 'bubble-oval': 'Touche la planche pour placer la bulle',
       'bubble-rect': 'Touche la planche pour placer la bulle', 'bubble-thought': 'Touche la planche pour placer la pensée',
       arrow: 'Touche la planche pour placer la flèche', marker: 'Peins sur l’écriture à cacher', pen: 'Dessine sur la feuille',
+      watercolor: 'Peins en couleur : les traits noirs restent visibles',
     };
     const hint = $('[data-tool-hint]');
     hint.textContent = hints[t] ?? '';
     hint.hidden = !hints[t];
     panel.render();
-    if ((t === 'marker' || t === 'pen') && matchMedia('(pointer: coarse)').matches) document.body.classList.remove('sheet-open');
+    if ((t === 'marker' || t === 'pen' || t === 'watercolor') && matchMedia('(pointer: coarse)').matches) document.body.classList.remove('sheet-open');
   },
   zoom: (s) => { $('[data-zoom-label]').textContent = `${Math.round(s * 100)} %`; },
   history: (u, r) => { $<HTMLButtonElement>('[data-undo]').disabled = !u; $<HTMLButtonElement>('[data-redo]').disabled = !r; },
@@ -136,7 +137,7 @@ window.addEventListener('keydown', (e) => {
     case '1': editor.actualSize(); break;
     default: {
       if (k === 'i') { $<HTMLInputElement>('[data-add-image]').click(); break; }
-      const tools: Record<string, Tool> = { v: 'select', t: 'text', e: 'label', b: 'bubble-oval', r: 'bubble-rect', p: 'bubble-thought', a: 'arrow', f: 'marker', s: 'pen' };
+      const tools: Record<string, Tool> = { v: 'select', t: 'text', e: 'label', b: 'bubble-oval', r: 'bubble-rect', p: 'bubble-thought', a: 'arrow', f: 'marker', s: 'pen', q: 'watercolor' };
       if (tools[k]) editor.setTool(tools[k]);
     }
   }
