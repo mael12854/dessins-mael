@@ -1,6 +1,7 @@
 ---
 import Texte from '../../../components/Texte.astro';
 import FlickrLink from '../../../components/FlickrLink.astro';
+import Reaction from '../../../components/Reaction.astro';
 import Base from '../../../layouts/Base.astro';
 import Sheet from '../../../components/Sheet.astro';
 import PendingTag from '../../../components/PendingTag.astro';
@@ -73,6 +74,8 @@ const SIZES = '(min-width: 960px) 760px, (min-width: 560px) 560px, 100vw';
         <a href={ficheUrl(s.n)} class="hlink"><span>lire la fiche espèce</span><Arrow /></a>
       </div>
     )}
+
+    {!s.pending && <div class="pad"><Reaction n={s.n} /></div>}
 
     <nav class="prevnext" aria-label="Spécimens voisins">
       {prev ? (
