@@ -5,7 +5,7 @@ import { HttpError } from './github';
 function cfg() {
   const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
   const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-  if (!url || !key) throw new HttpError(503, 'Le courrier n’est pas encore branché (Supabase).');
+  if (!url || !key) throw new HttpError(503, 'Supabase n’est pas encore branché sur le site.');
   return { url, key };
 }
 export const supabaseReady = () => !!((process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL) && (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY));
@@ -36,8 +36,13 @@ export const db = {
 
 /** Fichiers d'un espace privé. */
 export const storage = {
-  upload: (bucket: string, path: string, data: Uint8Array, type: string) =>
-    call(`/storage/v1/object/${bucket}/${path}`, { method: 'POST', body: data, headers: { 'Content-Type': type, 'x-upsert': 'false' } }),
+  upload: (bucket: string, path: string, data: Uint8Array, type: string, upsert = false) =>
+    call(`/storage/v1/object/${bucket}/${path}`, { method: 'POST', body: data, headers: { 'Content-Type': type, 'x-upsert': String(upsert) } }),
+  /** Copie un fichier à l'intérieur d'un espace. */
+  copy: (bucket: string, from: string, to: string) => call('/storage/v1/object/copy', json({ bucketId: bucket, sourceKey: from, destinationKey: to })),
+  /** Fichiers d'un dossier (un niveau). */
+  list: (bucket: string, prefix: string, limit = 1000) =>
+    call(`/storage/v1/object/list/${bucket}`, json({ prefix, limit, offset: 0 })) as Promise<{ name: string; id: string | null; created_at: string | null }[]>,
   /** Liens de lecture temporaires (secondes). */
   async signed(bucket: string, paths: string[], expiresIn = 3600): Promise<Record<string, string>> {
     if (!paths.length) return {};

@@ -1,13 +1,13 @@
 # Spécimens
 
 *Observations dessinées d’humains en milieu naturel.*
-Blog BD, pensé d’abord pour le téléphone. Site statique fait avec [Astro](https://astro.build) : pas de base de données (les spécimens sont des fichiers dans ce dépôt), pas de comptes, pas de commentaires, pas d’analytics. Seule l’API d’admin (`/api/admin`) tourne sur le serveur.
+Blog BD, pensé d’abord pour le téléphone. Site statique fait avec [Astro](https://astro.build) : les pages sont construites à l’avance, sans comptes ni analytics. Les spécimens sont rangés dans Supabase (voir « Passer à Supabase ») ; seules les routes `/api/…` tournent sur le serveur.
 
 ## Ajouter un spécimen
 
 ### Depuis le téléphone : `/admin`
 
-Aller sur `https://dessins-mael.vercel.app/admin`, entrer le code d’accès, puis « + Nouveau spécimen ». On peut aussi modifier ou retirer un spécimen existant. Les images sont réduites dans le navigateur avant l’envoi. Chaque enregistrement crée un commit dans ce dépôt ; Vercel republie le site en une minute environ.
+Aller sur `https://dessins-mael.vercel.app/admin`, entrer le code d’accès, puis « + Nouveau spécimen ». On peut aussi modifier ou retirer un spécimen existant. Les images sont réduites dans le navigateur avant l’envoi. Chaque enregistrement va dans Supabase, puis le site est reconstruit en une minute environ (avant le passage à Supabase : un commit dans ce dépôt).
 
 Variables d’environnement Vercel nécessaires :
 
@@ -18,8 +18,23 @@ Variables d’environnement Vercel nécessaires :
 | `BLOB_READ_WRITE_TOKEN` | (facultatif, ajoutée par Vercel en reliant un espace Blob **privé** au projet) : envoi des grandes images |
 | `GITHUB_REPO` | facultatif, `mael12854/dessins-mael` par défaut |
 | `GITHUB_BRANCH` | facultatif, `main` par défaut |
+| `VERCEL_DEPLOY_HOOK_URL` | adresse d’un *Deploy Hook* Vercel (branche `main`, « Sensitive ») : reconstruit le site après chaque enregistrement dans Supabase |
 
-Les séries (nom, ordre, fiche espèce ou non) se gèrent dans l’admin, bouton « Séries ». Elles sont stockées dans `src/data/series.json`.
+Les séries (nom, ordre, fiche espèce ou non) se gèrent dans l’admin, bouton « Séries ». Elles sont stockées dans Supabase (`site_settings`), recopiées dans `src/data/series.json` au build.
+
+### Passer à Supabase
+
+Une seule fois. Les spécimens quittent les commits GitHub pour Supabase : table `specimens` (une ligne par spécimen, en-tête en JSON), espace privé `specimens` (images d’origine), réglages dans `site_settings` (`source`, `series`).
+
+1. Vercel → projet → Settings → Git → **Deploy Hooks** : créer un hook (nom `supabase`, branche `main`) et copier son adresse.
+2. Settings → Environment Variables : ajouter `VERCEL_DEPLOY_HOOK_URL` avec cette adresse (Production, « Sensitive »), puis redéployer.
+3. Dans `/admin`, bouton « Recopier et passer à Supabase ». Chaque spécimen est recopié (images comprises), puis un dernier commit dépose `specimens/SUPABASE.md`.
+
+Ensuite, avant chaque build, `scripts/pull-specimens.mjs` remplace `specimens/` et `src/data/series.json` par le contenu de Supabase. Si Supabase ne répond pas, le build s’arrête et le site en ligne reste tel quel. En local ou en prévisualisation sans clé secrète, le site se construit avec la copie d’origine du dépôt. Les images envoyées par l’admin passent par `_tmp/` (effacé après un jour s’il reste quelque chose), puis sont rangées avec un nom unique (`planche-…`).
+
+Revenir à GitHub : supprimer `specimens/SUPABASE.md` et la ligne `source` de `site_settings`. Attention : les spécimens ajoutés ou modifiés depuis le passage ne sont que dans Supabase.
+
+Projet Supabase gratuit : il se met en pause après une semaine sans aucune visite des routes Supabase ; le relancer depuis le tableau de bord Supabase si un build échoue pour cette raison.
 
 Après un changement de variable, redéployer le site (Vercel → Deployments → Redeploy).
 
@@ -40,7 +55,7 @@ Raccourcis : V sélection, S stylo, F feutre, T texte, E étiquette, B bulle, R 
 
 ### À la main
 
-Chaque spécimen est un dossier dans `specimens/`, avec un fichier `index.md` et ses images à côté :
+(Avant le passage à Supabase, ou pour la copie d’origine.) Chaque spécimen est un dossier dans `specimens/`, avec un fichier `index.md` et ses images à côté :
 
 ```
 specimens/

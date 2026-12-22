@@ -4,6 +4,7 @@ import { codeOk } from '../../lib/auth';
 import { blobAuth, blobEnabled, blobMode, cleanOldUploads, takeUpload } from '../../lib/blob-store';
 import seriesData from '../../data/series.json';
 import { db, storage, withImages, supabaseReady, type Lettre } from '../../lib/supabase-server';
+import { BUCKET, TMP, cleanTmp, folderFiles, hookReady, migrateFinish, migrateOne, migrateStatus, rebuild, stashImage, supabaseMode, type Row } from '../../lib/specimen-store';
 
 export const prerender = false;
 
@@ -185,6 +186,118 @@ async function save(body: any) {
   return { ok: true, folder, commit: sha };
 }
 
+// — Spécimens dans Supabase (après le passage) —
+/** Données du spécimen au format de l'en-tête (images : « ./nom.ext »). */
+function buildData(d: any, img: Record<ImgKey, string | null>, pages: { name: string; flickr: string }[]) {
+  const o: any = { n: d.n, series: d.series, tech: d.tech, title: d.title };
+  if (d.latin) o.latin = d.latin;
+  o.date = d.date; o.lieu = d.lieu;
+  if (img.planche) { o.image = `./${img.planche}`; if (d.alt) o.alt = d.alt; if (d.flickr) o.flickr = d.flickr; }
+  if (pages.length) o.pages = pages.map((p) => (p.flickr ? { image: `./${p.name}`, flickr: p.flickr } : { image: `./${p.name}` }));
+  if (d.texte) o.texte = d.texte;
+  if (img.signature) o.signature = `./${img.signature}`;
+  if (d.pending) o.pending = true;
+  if (d.fiche) {
+    const f = d.fiche;
+    o.fiche = {} as any;
+    if (img.espece) { o.fiche.image = `./${img.espece}`; if (f.alt) o.fiche.alt = f.alt; if (f.flickr) o.fiche.flickr = f.flickr; }
+    Object.assign(o.fiche, { habitat: f.habitat, cri: f.cri, rush: f.rush, crush: f.crush, annotations: f.annotations });
+  }
+  return o;
+}
+const bare = (p?: string) => (typeof p === 'string' ? p.replace(/^\.\//, '') : null);
+
+async function saveSb(body: any) {
+  const d = validate(body.data);
+  const original = body.original;
+  if (original !== undefined && original !== null && !folderOk(original)) throw new HttpError(400, 'Dossier invalide.');
+  const rows = await db.select<Row>('specimens', 'select=folder,n,data');
+  const taken = rows.find((r) => r.n === d.n && r.folder !== original);
+  if (taken) throw new HttpError(409, `Le numéro ${d.n} est déjà utilisé (${taken.folder}).`);
+  const cur = original ? rows.find((r) => r.folder === original) : undefined;
+  if (original && !cur) throw new HttpError(404, 'Ce spécimen n’existe plus.');
+  let folder = original || `${pad(d.n)}-${slug(d.title) || 'specimen'}`;
+  if (!original && rows.some((r) => r.folder === folder)) folder = `${folder.slice(0, 70)}-${Date.now().toString(36)}`;
+  const old = cur?.data ?? {};
+
+  const copies: [string, string][] = []; // [_tmp/…, dossier/nom]
+  const drop: string[] = [];
+  const fresh = (k: string, b: string, ext: string) => {
+    const name = `${k}-${b.slice(0, 10)}.${ext}`;
+    copies.push([`${TMP}${b}.${ext}`, `${folder}/${name}`]);
+    return name;
+  };
+  const curName: Record<ImgKey, string | null> = { planche: bare(old.image), signature: bare(old.signature), espece: bare(old.fiche?.image) };
+  const img = {} as Record<ImgKey, string | null>;
+  const imgs: Record<string, ImgIn> = body.images || {};
+  for (const k of IMG_KEYS) {
+    const inc: ImgIn = k === 'espece' && !d.fiche ? { remove: true } : imgs[k] || {};
+    if (inc.blob) {
+      if (!blobOk(inc.blob) || !extOk(inc.ext)) throw new HttpError(400, 'Image invalide.');
+      img[k] = fresh(k, inc.blob, inc.ext);
+      if (curName[k]) drop.push(`${folder}/${curName[k]}`);
+    } else if (inc.remove) {
+      img[k] = null;
+      if (curName[k]) drop.push(`${folder}/${curName[k]}`);
+    } else img[k] = curName[k];
+  }
+
+  const curPages: { name: string; flickr: string }[] = (Array.isArray(old.pages) ? old.pages : []).map((p: any) => ({ name: bare(p.image)!, flickr: p.flickr ?? '' }));
+  let pages = curPages;
+  if (Array.isArray(body.pages)) {
+    if (body.pages.length > MAX_PAGES - 1) throw new HttpError(400, `${MAX_PAGES} pages au maximum.`);
+    pages = body.pages.map((p: any) => {
+      if (p?.blob !== undefined) {
+        if (!blobOk(p.blob) || !extOk(p.ext)) throw new HttpError(400, 'Page invalide.');
+        return { name: fresh('page', p.blob, p.ext), flickr: flickrUrl(p.flickr) };
+      }
+      const c = Number.isInteger(p?.keep) ? curPages[p.keep] : undefined;
+      if (!c) throw new HttpError(400, 'Page introuvable : recharge l’admin.');
+      return { name: c.name, flickr: flickrUrl(p.flickr) };
+    });
+    for (const c of curPages) if (!pages.some((p) => p.name === c.name)) drop.push(`${folder}/${c.name}`);
+  }
+
+  for (const [from, to] of copies) {
+    try { await storage.copy(BUCKET, from, to); }
+    catch { throw new HttpError(400, 'Une image envoyée est introuvable (envoi trop ancien ?) : choisis-la de nouveau.'); }
+  }
+  const data = buildData(d, img, pages);
+  await db.upsert('specimens', { folder, n: d.n, data, updated_at: new Date().toISOString() });
+  await storage.remove(BUCKET, [...drop, ...copies.map(([from]) => from)]).catch(() => {});
+  return { ok: true, folder, rebuild: await rebuild() };
+}
+
+async function removeSb(body: any) {
+  if (!folderOk(body.folder)) throw new HttpError(400, 'Dossier invalide.');
+  const r = await db.remove('specimens', `folder=eq.${body.folder}`);
+  if (!r.length) throw new HttpError(404, 'Ce spécimen n’existe plus.');
+  await storage.remove(BUCKET, await folderFiles(body.folder)).catch(() => {});
+  return { ok: true, rebuild: await rebuild() };
+}
+
+function checkSeries(body: any) {
+  const raw = Array.isArray(body.series) ? body.series : [];
+  if (!raw.length || raw.length > 30) throw new HttpError(400, 'Liste de séries invalide.');
+  const list = raw.map((x: any) => ({ id: String(x?.id ?? ''), label: str(x?.label, 60), fiche: !!x?.fiche }));
+  const ids = new Set<string>();
+  for (const x of list) {
+    if (!/^[a-z0-9-]{1,40}$/.test(x.id) || ids.has(x.id)) throw new HttpError(400, `Identifiant de série invalide : ${x.id}`);
+    if (!x.label) throw new HttpError(400, 'Chaque série doit avoir un nom.');
+    ids.add(x.id);
+  }
+  return { list, ids };
+}
+
+async function saveSeriesSb(body: any) {
+  const { list, ids } = checkSeries(body);
+  const rows = await db.select<Row>('specimens', 'select=folder,data');
+  const used = rows.find((r) => !ids.has(r.data?.series));
+  if (used) throw new HttpError(409, `La série « ${used.data?.series} » contient encore le spécimen ${used.folder}.`);
+  await db.upsert('site_settings', { key: 'series', value: list, updated_at: new Date().toISOString() });
+  return { ok: true, rebuild: await rebuild() };
+}
+
 // — Courrier des lecteurs : lecture, publication, refus, suppression —
 const idOk = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f-]{36}$/.test(v);
 async function courrierList() {
@@ -206,15 +319,7 @@ async function courrierDelete(body: any) {
 }
 
 async function saveSeries(body: any) {
-  const raw = Array.isArray(body.series) ? body.series : [];
-  if (!raw.length || raw.length > 30) throw new HttpError(400, 'Liste de séries invalide.');
-  const list = raw.map((x: any) => ({ id: String(x?.id ?? ''), label: str(x?.label, 60), fiche: !!x?.fiche }));
-  const ids = new Set<string>();
-  for (const x of list) {
-    if (!/^[a-z0-9-]{1,40}$/.test(x.id) || ids.has(x.id)) throw new HttpError(400, `Identifiant de série invalide : ${x.id}`);
-    if (!x.label) throw new HttpError(400, 'Chaque série doit avoir un nom.');
-    ids.add(x.id);
-  }
+  const { list, ids } = checkSeries(body);
   // Une série encore utilisée par un spécimen ne peut pas disparaître.
   const current: { id: string }[] = JSON.parse((await readText('src/data/series.json')) ?? JSON.stringify(seriesData));
   const removed = current.map((x) => x.id).filter((id) => !ids.has(id));
@@ -247,24 +352,33 @@ export const POST: APIRoute = async ({ request }) => {
     }
     const body = await request.json().catch(() => null);
     if (!body) return json(400, { error: 'Requête invalide.' });
+    // Où sont les spécimens ? Si Supabase ne répond pas, on n'enregistre rien (sauf la connexion, qui reste possible).
+    const sb = ['login', 'blob', 'blob-from-store', 'save', 'series', 'delete'].includes(body.action)
+      && (await supabaseMode().catch((e) => { if (body.action === 'login') return null; throw e; }));
     switch (body.action) {
       case 'login':
         cleanOldUploads(blobAuth(request)).catch(() => {}); // ménage des envois abandonnés, sans faire attendre
-        return json(200, { ok: true, github: !!process.env.GITHUB_TOKEN, bigUploads: blobEnabled(), blobMode: blobMode(), courrier: supabaseReady() });
+        if (sb) cleanTmp().catch(() => {});
+        return json(200, {
+          ok: true, github: sb || !!process.env.GITHUB_TOKEN, bigUploads: blobEnabled(), blobMode: blobMode(), courrier: supabaseReady(),
+          store: sb ? 'supabase' : 'github', canMigrate: sb === false && supabaseReady() && !!process.env.GITHUB_TOKEN, hook: hookReady(),
+        });
       case 'blob-from-store': {
-        // Grande image déposée par le navigateur dans Vercel Blob : on la range dans GitHub.
+        // Grande image déposée par le navigateur dans Vercel Blob : on la range dans GitHub (ou Supabase).
         const { base64, ext, size } = await takeUpload(body.url, blobAuth(request));
+        if (sb) return json(200, { sha: (await stashImage(Buffer.from(base64, 'base64'))).id, ext, size });
         return json(200, { sha: await createBlob(base64), ext, size });
       }
       case 'blob': {
         if (typeof body.base64 !== 'string' || body.base64.length > MAX_BLOB || !/^[A-Za-z0-9+/=]+$/.test(body.base64))
           return json(400, { error: 'Image trop lourde ou invalide.' });
+        if (sb) return json(200, { sha: (await stashImage(Buffer.from(body.base64, 'base64'))).id });
         return json(200, { sha: await createBlob(body.base64) });
       }
       case 'save':
-        return json(200, await save(body));
+        return json(200, sb ? await saveSb(body) : await save(body));
       case 'series':
-        return json(200, await saveSeries(body));
+        return json(200, sb ? await saveSeriesSb(body) : await saveSeries(body));
       case 'courrier-list':
         return json(200, await courrierList());
       case 'courrier-status':
@@ -272,7 +386,18 @@ export const POST: APIRoute = async ({ request }) => {
       case 'courrier-delete':
         return json(200, await courrierDelete(body));
       case 'delete':
-        return json(200, await remove(body));
+        return json(200, sb ? await removeSb(body) : await remove(body));
+      // Passage GitHub → Supabase, un spécimen à la fois (rien n'est effacé de GitHub).
+      case 'migrate-status':
+        return json(200, { ok: true, ...(await migrateStatus()), hook: hookReady(), done: await supabaseMode() });
+      case 'migrate-one':
+        if (!folderOk(body.folder)) return json(400, { error: 'Dossier invalide.' });
+        return json(200, { ok: true, ...(await migrateOne(body.folder)) });
+      case 'migrate-finish': {
+        if (await supabaseMode()) return json(200, { ok: true, already: true });
+        const current = JSON.parse((await readText('src/data/series.json')) ?? JSON.stringify(seriesData));
+        return json(200, { ok: true, commit: await migrateFinish(current) });
+      }
       default:
         return json(400, { error: 'Action inconnue.' });
     }

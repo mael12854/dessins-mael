@@ -42,6 +42,12 @@ const specs = await Promise.all(
         La clé GitHub (<code>GITHUB_TOKEN</code>) n’est pas encore configurée sur Vercel : impossible d’enregistrer pour l’instant.
       </p>
       <p class="msg ok" data-flash hidden></p>
+      <div class="card-admin migrate" data-migrate hidden>
+        <p class="meta"><strong>Passer à Supabase</strong> : les spécimens et les séries sont recopiés dans Supabase, puis chaque enregistrement y va directement (plus de commit par spécimen). Le site est reconstruit tout seul après chaque enregistrement, en une minute environ. Rien n’est effacé de GitHub.</p>
+        <p class="msg warn" data-migrate-hook hidden>Il manque d’abord <code>VERCEL_DEPLOY_HOOK_URL</code> dans Vercel (voir le README, « Passer à Supabase »).</p>
+        <div class="row"><button class="btn" type="button" data-migrate-go>Recopier et passer à Supabase</button></div>
+        <p class="msg ok" data-migrate-msg hidden></p>
+      </div>
       <div class="row">
         <button class="btn" type="button" data-new>+ Nouveau spécimen</button>
         <a class="btn ghost" href="/admin/studio">Studio</a>
@@ -258,6 +264,8 @@ const specs = await Promise.all(
   .lettre img { max-width: 100%; max-height: 280px; object-fit: contain; display: block; }
   .lettre-text { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
   .lettre .meta { margin: 0; }
+  .migrate { display: flex; flex-direction: column; gap: 10px; margin: 0 0 16px; }
+  .migrate .meta { margin: 0; }
   .lettre .btn { min-height: 40px; padding: 4px 12px; font-size: 15px; }
 </style>
 
@@ -316,6 +324,9 @@ const specs = await Promise.all(
     bigUploads = !!r.bigUploads;
     blobMode = r.blobMode ?? null;
     $('[data-open-courrier]').hidden = !r.courrier;
+    $('[data-migrate]').hidden = !r.canMigrate;
+    $('[data-migrate-hook]').hidden = !!r.hook;
+    ($('[data-migrate-go]') as HTMLButtonElement).disabled = !r.hook;
     if (r.courrier) refreshCourrierBadge();
     renderList(); show('list');
     pickStudioImage();
@@ -664,7 +675,7 @@ const specs = await Promise.all(
       const img: Img = { planche: currentImg('planche'), signature: currentImg('signature'), espece: hasFiche ? currentImg('espece') : null };
       const saved: Spec = { ...(data as any), folder: r.folder, img, pages: pageList.map((p) => ({ url: p.url, flickr: (p.flickr ?? '').trim() })), latin: data.latin, fiche: data.fiche, _status: 'publication en cours' };
       specs = specs.filter((s) => s.folder !== r.folder).concat(saved);
-      flash(`Spécimen n°${data.n} enregistré. Il sera en ligne d’ici une minute environ.`);
+      flash(r.rebuild === false ? `Spécimen n°${data.n} enregistré, mais Vercel n’a pas lancé la reconstruction du site : vérifie VERCEL_DEPLOY_HOOK_URL.` : `Spécimen n°${data.n} enregistré. Il sera en ligne d’ici une minute environ.`);
     } catch (err) {
       setMsg(msg, (err as Error).message);
     }
@@ -676,9 +687,9 @@ const specs = await Promise.all(
     if (!confirm(`Supprimer définitivement le spécimen n°${s.n} « ${s.title} » ? Ses images seront supprimées aussi.`)) return;
     btn.disabled = true;
     try {
-      await api({ action: 'delete', folder: s.folder });
+      const r = await api({ action: 'delete', folder: s.folder });
       specs = specs.filter((x) => x.folder !== s.folder);
-      flash(`Spécimen n°${s.n} supprimé. Le site sera à jour d’ici une minute environ.`);
+      flash(r.rebuild === false ? `Spécimen n°${s.n} supprimé, mais Vercel n’a pas lancé la reconstruction du site : vérifie VERCEL_DEPLOY_HOOK_URL.` : `Spécimen n°${s.n} supprimé. Le site sera à jour d’ici une minute environ.`);
     } catch (err) { setMsg(msgEl, (err as Error).message); }
     btn.disabled = false;
   }
@@ -795,6 +806,28 @@ const specs = await Promise.all(
       flash('Séries enregistrées. Le site sera à jour d’ici une minute environ.');
     } catch (err) { setMsg(msg, (err as Error).message); }
     btn.disabled = false;
+  });
+
+  // — Passage GitHub → Supabase : un spécimen à la fois, puis le réglage final —
+  $('[data-migrate-go]').addEventListener('click', async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    const m = $('[data-migrate-msg]');
+    if (!confirm('Recopier tous les spécimens dans Supabase, puis y enregistrer les prochains ? (Rien n’est effacé de GitHub.)')) return;
+    btn.disabled = true;
+    try {
+      const st = await api({ action: 'migrate-status' });
+      for (let i = 0; i < st.github.length; i++) {
+        setMsg(m, `Copie ${i + 1} sur ${st.github.length} : ${st.github[i]}…`, true);
+        await api({ action: 'migrate-one', folder: st.github[i] });
+      }
+      setMsg(m, 'Dernière étape…', true);
+      await api({ action: 'migrate-finish' });
+      $('[data-migrate]').hidden = true;
+      flash(`C’est fait : ${st.github.length} spécimens sont dans Supabase. Le site se reconstruit (une minute environ) ; les prochains enregistrements iront directement dans Supabase.`);
+    } catch (err) {
+      setMsg(m, (err as Error).message || 'Erreur.');
+      btn.disabled = false;
+    }
   });
 
   function flash(text: string) {
