@@ -9,6 +9,8 @@ import {
   type HandoffPage, type ProjectRecord, type Slot,
 } from '../lib/studio-db';
 import { isPdf, MAX_PAGES, pdfToImages } from './pdf';
+import { createSync } from './sync';
+import { onLocalChange } from '../lib/studio-db';
 
 type SpecRef = { folder: string; n: number; title: string; fiche: boolean; orig: { planche: string | null; espece: string | null; pages: string[] } };
 
@@ -530,7 +532,36 @@ async function renderHome() {
   }
 }
 
+// ————— Synchronisation entre appareils (Supabase) —————
+const syncState = $('[data-sync-state]');
+const sinceFmt = new Intl.DateTimeFormat('fr-FR', { timeStyle: 'short' });
+let syncOn = false;
+const sync = createSync({
+  code: () => code,
+  openId: () => current?.id ?? null,
+  onStatus: (s) => {
+    syncState.dataset.state = s.state;
+    if (s.state === 'ok' && !syncOn) {
+      syncOn = true;
+      $('[data-drafts-title]').textContent = 'Brouillons';
+      $('[data-drafts-hint]').textContent = 'Les brouillons, leurs originaux et leurs images sont synchronisés entre tes appareils (réservé à l’admin). Rien n’est publié sans passer par « Publier ».';
+    }
+    syncState.textContent = s.state === 'busy' ? 'synchronisation…'
+      : s.state === 'ok' ? `synchronisé ✓ ${sinceFmt.format(new Date(s.at!))}`
+      : s.state === 'offline' ? 'hors ligne : gardés sur cet appareil'
+      : s.message?.includes('pas encore branchée') ? '' : `synchronisation impossible : ${s.message}`;
+    syncState.title = s.state === 'error' ? s.message ?? '' : '';
+  },
+  onChange: () => { if (!screens.home.hidden) renderHome(); },
+});
+onLocalChange(() => sync.soon());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && code) sync.soon(500); });
+window.addEventListener('online', () => sync.soon(500));
+// Écran des brouillons ouvert : nouvelle synchronisation chaque minute (pour voir ce qui vient des autres appareils).
+setInterval(() => { if (code && !screens.home.hidden && document.visibilityState === 'visible') sync.now(); }, 60_000);
+
 function goHome() {
+  sync.soon(300);
   if (current) saveNow();
   current = null;
   history.replaceState(null, '', location.pathname);
@@ -698,6 +729,7 @@ $('[data-send]').addEventListener('click', async () => {
 async function start() {
   show('home');
   await renderHome();
+  sync.now(); // en arrière-plan : l'écran reste utilisable
   const q = new URLSearchParams(location.search);
   const pid = q.get('projet');
   const from = q.get('from');

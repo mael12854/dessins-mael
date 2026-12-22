@@ -76,13 +76,31 @@ async function run<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObject
 export const listProjects = async () =>
   ((await run<ProjectRecord[]>('projects', 'readonly', (s) => s.getAll())) ?? []).sort((a, b) => b.updatedAt - a.updatedAt);
 export const getProject = (id: string) => run<ProjectRecord | undefined>('projects', 'readonly', (s) => s.get(id));
-export const putProject = (p: ProjectRecord) => run('projects', 'readwrite', (s) => s.put(p));
+/** Enregistre un brouillon. `touch` (par défaut) le date de maintenant, pour que la synchronisation l'envoie ;
+ *  la synchronisation elle-même garde la date reçue. */
+export const putProject = (p: ProjectRecord, touch = true) => {
+  if (touch) p.updatedAt = Math.max(Date.now(), (p.updatedAt ?? 0) + 1);
+  return run('projects', 'readwrite', (s) => s.put(p)).then((r) => { changed(); return r; });
+};
+
+// — Synchronisation : prévenue des changements ; les suppressions sont notées pour les autres appareils —
+let changed = () => {};
+export function onLocalChange(fn: () => void) { changed = fn; }
+const TOMB = 'studio-sync-deleted';
+export function pendingDeletes(): Record<string, number> { try { return JSON.parse(localStorage.getItem(TOMB) || '{}'); } catch { return {}; } }
+export function clearPendingDelete(id: string) { const t = pendingDeletes(); delete t[id]; try { localStorage.setItem(TOMB, JSON.stringify(t)); } catch {} }
 export const getOriginal = (id: string) => run<Blob | undefined>('originals', 'readonly', (s) => s.get(id));
 export const putOriginal = (id: string, blob: Blob) => run('originals', 'readwrite', (s) => s.put(blob, id));
 
-export async function deleteProject(id: string) {
+/** Supprime un brouillon de cet appareil. `fromSync` : suppression venue d'un autre appareil (pas à renvoyer). */
+export async function deleteProject(id: string, fromSync = false) {
   await run('projects', 'readwrite', (s) => s.delete(id));
   await run('originals', 'readwrite', (s) => s.delete(id));
+  if (!fromSync) {
+    const t = pendingDeletes(); t[id] = Date.now();
+    try { localStorage.setItem(TOMB, JSON.stringify(t)); } catch {}
+    changed();
+  }
 }
 
 export const getAsset = (id: string) => run<Blob | undefined>('assets', 'readonly', (s) => s.get(id));

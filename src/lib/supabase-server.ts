@@ -29,6 +29,8 @@ export const db = {
   insert: <T = any>(table: string, row: object) => call(`/rest/v1/${table}`, { ...json(row), prefer: 'return=representation' }) as Promise<T[]>,
   update: <T = any>(table: string, filter: string, patch: object) =>
     call(`/rest/v1/${table}?${filter}`, { ...json(patch), method: 'PATCH', prefer: 'return=representation' }) as Promise<T[]>,
+  /** Ajoute ou remplace (clé primaire). */
+  upsert: (table: string, row: object) => call(`/rest/v1/${table}`, { ...json(row), prefer: 'resolution=merge-duplicates,return=minimal' }),
   remove: <T = any>(table: string, filter: string) => call(`/rest/v1/${table}?${filter}`, { method: 'DELETE', prefer: 'return=representation' }) as Promise<T[]>,
 };
 
@@ -42,6 +44,12 @@ export const storage = {
     const { url } = cfg();
     const r: { path: string; signedURL: string | null }[] = await call(`/storage/v1/object/sign/${bucket}`, json({ expiresIn, paths }));
     return Object.fromEntries(r.filter((x) => x.signedURL).map((x) => [x.path, `${url}/storage/v1${x.signedURL}`]));
+  },
+  /** Adresse d'envoi signée (le navigateur y dépose le fichier directement, par PUT ; remplace s'il existe). */
+  async uploadUrl(bucket: string, path: string): Promise<string> {
+    const { url } = cfg();
+    const r: { url: string } = await call(`/storage/v1/object/upload/sign/${bucket}/${path}`, { method: 'POST', headers: { 'x-upsert': 'true' } });
+    return `${url}/storage/v1${r.url}`;
   },
   remove: (bucket: string, paths: string[]) =>
     paths.length ? call(`/storage/v1/object/${bucket}`, { method: 'DELETE', body: JSON.stringify({ prefixes: paths }), headers: { 'Content-Type': 'application/json' } }) : null,
