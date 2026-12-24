@@ -76,4 +76,7 @@ for (const r of ready) {
   for (const [f, buf] of r.imgs) await writeFile(join(dir, f), buf);
 }
 await writeFile(join(ROOT, 'src/data/series.json'), JSON.stringify(series, null, 2) + '\n');
+// Le cache de contenu d'Astro (gardé d'un build à l'autre par Vercel) est jeté : il est relu depuis les fichiers
+// ci-dessus, et un spécimen supprimé ne peut pas y survivre. Le cache des images, lui, est gardé.
+for (const f of ['node_modules/.astro/data-store.json', '.astro/data-store.json']) await rm(join(ROOT, f), { force: true });
 console.log(`[spécimens] ${ready.length} spécimens recopiés depuis Supabase (${ready.reduce((a, r) => a + r.imgs.length, 0)} images).`);
